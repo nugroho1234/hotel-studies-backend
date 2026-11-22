@@ -96,7 +96,7 @@ $$ SELECT public.app_role() = 'coder'
 CREATE OR REPLACE FUNCTION human_splits_check() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE t text;
 BEGIN
-  SELECT r.text INTO t FROM public.reviews r WHERE r.review_id = NEW.review_id;
+  SELECT coalesce(r.coding_text, r.text) INTO t FROM public.reviews r WHERE r.review_id = NEW.review_id;
   IF t IS NULL THEN RAISE EXCEPTION 'unknown review %', NEW.review_id; END IF;
   IF NEW.end_offset > char_length(t) THEN RAISE EXCEPTION 'phrase ends after the end of the review'; END IF;
   IF substr(t, NEW.start_offset + 1, NEW.end_offset - NEW.start_offset) ~ '^\s|\s$' THEN
@@ -115,7 +115,7 @@ CREATE TRIGGER human_splits_check_trg BEFORE INSERT OR UPDATE ON human_splits FO
 CREATE OR REPLACE FUNCTION split_complete(p_review bigint, p_coder uuid) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE t text; prev integer := 0; n integer := 0; r record;
 BEGIN
-  SELECT x.text INTO t FROM public.reviews x WHERE x.review_id = p_review;
+  SELECT coalesce(x.coding_text, x.text) INTO t FROM public.reviews x WHERE x.review_id = p_review;
   FOR r IN SELECT h.start_offset s, h.end_offset e FROM public.human_splits h WHERE h.review_id = p_review AND h.coder = p_coder ORDER BY h.start_offset LOOP
     n := n + 1;
     IF substr(t, prev + 1, r.s - prev) ~ '\S' THEN RETURN false; END IF;
@@ -136,7 +136,7 @@ BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.set_access a WHERE a.set_name = p_set AND a.is_open) THEN RAISE EXCEPTION 'set % is not open', p_set; END IF;
   RETURN QUERY
-    SELECT r.review_id, r.language, r.text, (row_number() OVER (ORDER BY md5(r.review_id::text)))::integer,
+    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), (row_number() OVER (ORDER BY md5(r.review_id::text)))::integer,
            EXISTS (SELECT 1 FROM public.split_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid())
     FROM public.reviews r WHERE r.is_selected AND ((p_set = 'training' AND r.is_training) OR (p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev') AND NOT r.round_closed)
                                 OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
@@ -195,7 +195,7 @@ CREATE OR REPLACE FUNCTION review_meta() RETURNS TABLE (review_id bigint, lang t
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() NOT IN ('lead','researcher') THEN RAISE EXCEPTION 'staff only'; END IF;
-  RETURN QUERY SELECT r.review_id, r.language, public.review_set(r.is_training, r.gold_set), coalesce(r.gold_set IN ('supp_rel_dev','supp_rel_test'), false), r.text, r.dev_round
+  RETURN QUERY SELECT r.review_id, r.language, public.review_set(r.is_training, r.gold_set), coalesce(r.gold_set IN ('supp_rel_dev','supp_rel_test'), false), coalesce(r.coding_text, r.text), r.dev_round
                FROM public.reviews r WHERE r.is_training OR r.gold_set IS NOT NULL;   -- no is_selected test: lets Postgres use the two partial indexes
 END $$;
 
@@ -243,7 +243,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM public.human_labels l JOIN public.agreed_phrases a USING (phrase_id) WHERE a.review_id = p_review) THEN
     RAISE EXCEPTION 'coders have already labelled this review, so its phrases cannot be changed';
   END IF;
-  SELECT x.text INTO t FROM public.reviews x WHERE x.review_id = p_review;
+  SELECT coalesce(x.coding_text, x.text) INTO t FROM public.reviews x WHERE x.review_id = p_review;
   IF t IS NULL THEN RAISE EXCEPTION 'unknown review'; END IF;
   FOR r IN SELECT q.s, q.e FROM (SELECT (x->>'start')::integer s, (x->>'end')::integer e FROM jsonb_array_elements(p_final) x) q ORDER BY q.s LOOP
     n := n + 1;
@@ -274,7 +274,7 @@ BEGIN
   IF p_coder_a = p_coder_b THEN RAISE EXCEPTION 'choose two different coders'; END IF;
   IF p_set NOT IN ('dev', 'test') THEN RAISE EXCEPTION 'only the development and test sets are adjudicated'; END IF;
   WITH same AS (
-    SELECT r.review_id, r.text FROM public.reviews r
+    SELECT r.review_id, coalesce(r.coding_text, r.text) AS text FROM public.reviews r
     WHERE ((p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev')) OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
       AND NOT EXISTS (SELECT 1 FROM public.agreed_phrases a WHERE a.review_id = r.review_id)
       AND (SELECT count(*) FROM public.split_submissions s WHERE s.review_id = r.review_id AND s.coder IN (p_coder_a, p_coder_b)) = 2
@@ -363,7 +363,7 @@ BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.label_access l WHERE l.set_name = p_set AND l.is_open) THEN RAISE EXCEPTION 'labelling of set % is not open', p_set; END IF;
   RETURN QUERY
-    SELECT r.review_id, r.language, r.text, a.phrase_id, a.start_offset, a.end_offset, a.phrase_text, h.dimension, h.sentiment,
+    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), a.phrase_id, a.start_offset, a.end_offset, a.phrase_text, h.dimension, h.sentiment,
            EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid())
     FROM public.reviews r
     JOIN public.agreed_phrases a ON a.review_id = r.review_id

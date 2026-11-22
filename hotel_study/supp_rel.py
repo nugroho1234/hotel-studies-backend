@@ -59,7 +59,7 @@ def assign_supp_rel(force: bool = False, dry_run: bool = False) -> str:
         if not dry_run and not force and conn.execute("SELECT 1 FROM reviews WHERE gold_set = ANY(%s) LIMIT 1", (list(SUPP),)).fetchone():
             raise RuntimeError("assign-supp-rel refused: a supplement already exists; --force redraws it")
         rows = conn.execute(
-            "SELECT r.review_id, r.language, h.final_star_rating, r.text FROM reviews r JOIN hotels h USING (hotel_id) "
+            "SELECT r.review_id, r.language, h.final_star_rating, coalesce(r.coding_text, r.text) FROM reviews r JOIN hotels h USING (hotel_id) "
             "WHERE r.is_selected AND h.in_final_sample AND h.scrape_status = 'complete' AND NOT r.is_pilot "
             "AND NOT r.is_training AND (r.gold_set IS NULL OR r.gold_set = ANY(%s))", (list(SUPP),)).fetchall()
         df = pd.DataFrame(rows, columns=["review_id", "language", "final_star_rating", "text"])

@@ -95,7 +95,7 @@ def call_model(model: str, provider: str, system: str, user: str, max_out: int) 
 
 def _reviews(conn, set_name: str, limit: int | None, seed: int) -> list[tuple[int, str]]:
     where = {"training": "r.is_training", "dev": "r.gold_set IN ('dev_set','supp_rel_dev')", "test": "r.gold_set IN ('test_set','supp_rel_test')"}[set_name]
-    rows = conn.execute(f"SELECT r.review_id, r.text FROM reviews r JOIN hotels h USING (hotel_id) WHERE {where} AND r.is_selected AND h.in_final_sample "
+    rows = conn.execute(f"SELECT r.review_id, coalesce(r.coding_text, r.text) FROM reviews r JOIN hotels h USING (hotel_id) WHERE {where} AND r.is_selected AND h.in_final_sample "
                         "AND h.scrape_status = 'complete' ORDER BY md5(r.review_id::text || %s::text)", (seed,)).fetchall()
     return rows[:limit] if limit else rows
 

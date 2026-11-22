@@ -37,7 +37,7 @@ def plan_rounds(rounds: int = 1, force: bool = False) -> str:
             conn.execute("DELETE FROM dev_round_reserve WHERE round > %s", (cur,))
         have = {r[0] for r in conn.execute("SELECT DISTINCT round FROM dev_round_reserve").fetchall()}
         rows = conn.execute(
-            "SELECT r.review_id, r.language, h.final_star_rating, r.rating, r.text FROM reviews r JOIN hotels h USING (hotel_id) "
+            "SELECT r.review_id, r.language, h.final_star_rating, r.rating, coalesce(r.coding_text, r.text) FROM reviews r JOIN hotels h USING (hotel_id) "
             "WHERE r.is_selected AND h.in_final_sample AND h.scrape_status = 'complete' AND NOT r.is_pilot AND NOT r.is_training "
             "AND r.gold_set IS NULL AND r.rating IS NOT NULL AND r.review_id NOT IN (SELECT review_id FROM dev_round_reserve)").fetchall()
         pool = pd.DataFrame(rows, columns=["review_id", "language", "final_star_rating", "rating", "text"])

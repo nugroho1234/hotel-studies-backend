@@ -250,3 +250,19 @@ def llm_run_cmd(run_type: Annotated[str, typer.Option(help="split_label | label_
     except (RuntimeError, ValueError, KeyError) as e:
         typer.echo(str(e), err=True)
         raise typer.Exit(1)
+
+
+@app.command("scan-mixed-language")
+def scan_mixed_language_cmd() -> None:
+    """Flag eligible reviews that hold more than one language; writes output/mixed_language_review.csv for the owner to judge (read-only)."""
+    from hotel_study.mixed_language import scan
+
+    typer.echo(scan())
+
+
+@app.command("apply-language-rules")
+def apply_language_rules_cmd(apply: Annotated[bool, typer.Option("--apply", help="Write to the database (default: dry run)")] = False) -> None:
+    """Apply the language rules of 2026-11-22: exclusions, coding text, set clean-up, selection re-run, log."""
+    from hotel_study.language_apply import apply_language_rules
+
+    typer.echo(apply_language_rules(apply))

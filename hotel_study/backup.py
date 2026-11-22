@@ -13,6 +13,7 @@ TABLES = {
     "agreed_phrases": "SELECT * FROM agreed_phrases ORDER BY phrase_id",
     "profiles": "SELECT user_id, role, display_name, created_at FROM profiles ORDER BY created_at",
     "set_access": "SELECT * FROM set_access ORDER BY set_name",
+    "language_rule_log": "SELECT * FROM language_rule_log ORDER BY log_id",
     "review_roles": "SELECT review_id, is_selected, selection_rank, is_pilot, is_training, gold_set FROM reviews "
                     "WHERE is_pilot OR is_training OR gold_set IS NOT NULL ORDER BY review_id",
 }

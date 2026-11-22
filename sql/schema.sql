@@ -258,3 +258,20 @@ CREATE TABLE IF NOT EXISTS llm_calls (
 ALTER TABLE llm_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE llm_calls ENABLE ROW LEVEL SECURITY;
 ALTER TABLE llm_phrase_codes ENABLE ROW LEVEL SECURITY;
+
+-- ===== Language rules of 2026-11-22 (study-log.md, "Reviews with several languages") =====
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS exclusion_reason text;  -- rule1 | mainly_other | rule4: not eligible, never selected
+ALTER TABLE reviews ADD COLUMN IF NOT EXISTS coding_text text;       -- Rule 2: text with the other-language blocks removed; NULL = the original text is coded
+ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_exclusion_reason_check;
+ALTER TABLE reviews ADD CONSTRAINT reviews_exclusion_reason_check CHECK (exclusion_reason IN ('rule1','mainly_other','rule4'));
+ALTER TABLE hotels ADD COLUMN IF NOT EXISTS n_rule_excluded integer NOT NULL DEFAULT 0;  -- language-eligible reviews excluded by the rules
+CREATE TABLE IF NOT EXISTS language_rule_log (
+  log_id bigserial PRIMARY KEY,
+  batch text NOT NULL,                 -- one apply run, e.g. 2026-11-22
+  review_id bigint NOT NULL REFERENCES reviews(review_id),
+  action text NOT NULL CHECK (action IN ('excluded','text_removed','kept_rule3','removed_from_set','replacement_selected')),
+  rule text, reason text, spans jsonb, detail text,
+  logged_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE language_rule_log ENABLE ROW LEVEL SECURITY;  -- no policy: only the owner and the Python backend read it
+CREATE INDEX IF NOT EXISTS language_rule_log_review_idx ON language_rule_log (review_id);

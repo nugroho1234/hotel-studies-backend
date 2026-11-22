@@ -79,7 +79,7 @@ def test_select_reviews_only_final_complete_resets_rank_first_and_counts():
     assert i_null < i_set
     sets = [p for q, p in c.log if "SET lang_ok" in q]
     assert len(sets) == 6 and sum(1 for p in sets if p[1]) == 5
-    assert (5, 1) in [p for q, p in c.log if "n_eligible_reviews" in q]
+    assert (5, 0, 1) in [p for q, p in c.log if "n_eligible_reviews" in q]
     assert c.committed
 
 
@@ -90,3 +90,10 @@ def params_is(c, i, hid):
 def test_no_rating_never_selected():
     out = {r["review_id"]: r for r in select_for_hotel([rv(1), dict(rv(2), rating=None)], 300)}
     assert out[1]["is_selected"] and not out[2]["is_selected"] and out[2]["lang_ok"] is False
+
+
+def test_rule_excluded_review_is_never_selected_and_next_one_enters():
+    revs = [dict(rv(i), exclusion_reason="rule1" if i == 399 else None) for i in range(400)]  # 399 is the newest
+    out = {r["review_id"]: r for r in select_for_hotel(revs, 300)}
+    assert not out[399]["is_selected"] and out[399]["lang_ok"]
+    assert sum(r["is_selected"] for r in out.values()) == 300 and out[99]["is_selected"] is True
