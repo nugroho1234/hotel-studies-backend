@@ -51,4 +51,10 @@ draft_labels:
   price_per_mtok: {input: 0.1, output: 0.5}   # USD, owner-supplied 2026-11-21
   max_spend_usd: 3
   workers: 8
+# LLM stage: four candidate models, USD per million tokens, owner-supplied 2026-11-22 (Haiku prices are "from" prices). Prices live only here.
+llm_models:
+  gemini-3.5-flash-lite: {provider: google, input: 0.30, output: 2.50}
+  gpt-6-luna: {provider: openai, input: 0.10, output: 0.50}
+  claude-haiku-5-5: {provider: anthropic, input: 0.10, output: 0.50}
+  claude-sonnet-5-5: {provider: anthropic, input: 2.00, output: 10.00}
 sample_roles: {training_size: 30, gold_size: 200, dev_size: 70, rating_bands: {low: [1, 2], mid: [3, 3], high: [4, 5]}}
