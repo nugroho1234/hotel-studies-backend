@@ -225,3 +225,36 @@ ALTER TABLE reviews ADD CONSTRAINT reviews_gold_set_chk CHECK (gold_set IN ('dev
 ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_role_excl_chk;
 ALTER TABLE reviews ADD CONSTRAINT reviews_role_excl_chk CHECK (
   NOT (is_pilot AND is_training) AND (gold_set IS NULL OR NOT (is_pilot OR is_training)));
+
+-- ===== LLM stage: runs, per-review calls (spend and failures), and the phrases each model produced =====
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS label text;          -- one of the 11 labels
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS phrase_text text;    -- the phrase as the model copied it from the review
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS aligned boolean;     -- false if phrase_text could not be found in the review (no span)
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS flag text;
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS run_type text;       -- split_label | label_only
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS agreed_phrase_id bigint;   -- label_only on agreed phrases: the human-agreed phrase labelled
+CREATE TABLE IF NOT EXISTS llm_runs (
+  run_id text PRIMARY KEY,
+  run_type text NOT NULL CHECK (run_type IN ('split_label','label_only')),
+  purpose text NOT NULL CHECK (purpose IN ('smoke','dev','test')),   -- smoke = pipeline check on training reviews, never evaluated
+  set_name text NOT NULL,
+  model_name text NOT NULL,
+  prompt_version text NOT NULL,
+  params jsonb NOT NULL,
+  started_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS llm_calls (
+  run_id text NOT NULL REFERENCES llm_runs(run_id),
+  review_id bigint NOT NULL REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  ok boolean NOT NULL,
+  error text,
+  model_version text,
+  tok_in integer NOT NULL DEFAULT 0,
+  tok_out integer NOT NULL DEFAULT 0,
+  cost_usd numeric(10,5) NOT NULL DEFAULT 0,
+  called_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (run_id, review_id)
+);
+ALTER TABLE llm_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE llm_calls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE llm_phrase_codes ENABLE ROW LEVEL SECURITY;

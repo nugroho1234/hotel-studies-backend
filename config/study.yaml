@@ -57,4 +57,10 @@ llm_models:
   gpt-6-luna: {provider: openai, input: 0.10, output: 0.50}
   claude-haiku-5-5: {provider: anthropic, input: 0.10, output: 0.50}
   claude-sonnet-5-5: {provider: anthropic, input: 2.00, output: 10.00}
+llm_stage:
+  max_spend_usd: 80            # owner approved 2026-11-22; the stage stops when summed llm_calls.cost_usd reaches it
+  prompt_version: p0.1
+  codebook_path: ../Codebook v0.1.md   # the owner's codebook file, outside this public repo
+  workers: 4
+  max_output_tokens: 8192
 sample_roles: {training_size: 30, gold_size: 200, dev_size: 70, rating_bands: {low: [1, 2], mid: [3, 3], high: [4, 5]}}

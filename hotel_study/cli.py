@@ -229,3 +229,24 @@ def plan_dev_rounds_cmd(rounds: Annotated[int, typer.Option(help="How many fresh
     from hotel_study.dev_rounds import plan_rounds
 
     typer.echo(plan_rounds(rounds, force))
+
+
+@app.command("llm-run")
+def llm_run_cmd(run_type: Annotated[str, typer.Option(help="split_label | label_only")],
+                set_name: Annotated[str, typer.Option("--set", help="training (smoke tests only) | dev | test")],
+                purpose: Annotated[str, typer.Option(help="smoke | dev | test")],
+                models: Annotated[str, typer.Option(help="Comma-separated, or 'all'")] = "all",
+                limit: Annotated[int | None, typer.Option(help="Only the first N reviews (seeded order)")] = None,
+                from_run: Annotated[str | None, typer.Option(help="Smoke label_only: model=run_id,... of split_label runs to take phrases from")] = None) -> None:
+    """Run the LLM stage for the chosen models. Spend is capped by llm_stage.max_spend_usd and logged in llm_calls."""
+    from hotel_study.config import load_config
+    from hotel_study.llm_stage import run
+
+    cfg = load_config()["llm_models"]
+    ms = list(cfg) if models == "all" else models.split(",")
+    fr = dict(p.split("=", 1) for p in from_run.split(",")) if from_run else None
+    try:
+        typer.echo(run(ms, run_type, set_name, purpose, limit, fr))
+    except (RuntimeError, ValueError, KeyError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
