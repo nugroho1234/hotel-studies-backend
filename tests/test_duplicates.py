@@ -81,3 +81,22 @@ def test_same_reviewer_flag():
 
 def test_different_texts_no_flags():
     assert run([row(1, A), row(2, "Kamar bersih dan pelayanan sangat ramah, sarapan enak sekali, lokasi dekat pantai")]) == []
+
+
+def test_thai_marks_not_counted():
+    assert word_count("สวัสดี") == 4  # letters ส ว ส ด; marks ั ี excluded
+
+
+def test_chunk_boundary(monkeypatch):
+    import hotel_study.duplicates as d
+    monkeypatch.setattr(d, "CHUNK", 2)
+    rows = [row(1, A, date(2024, 1, 1)), row(9, "Kamar bersih dan pelayanan sangat ramah, sarapan enak sekali, lokasi dekat pantai"),
+            row(2, B, date(2024, 1, 2)), row(8, "completely other words about parking and a long wait at reception desk today"),
+            row(3, C, date(2024, 1, 3))]
+    assert sorted((o["review_id"], o["duplicate_of"]) for o in run(rows)) == [(2, 1), (3, 1)]
+
+
+def test_several_groups():
+    t1, t2 = "Very nice hotel with great breakfast and kind staff", "Kamar bersih dan pelayanan sangat ramah, sarapan enak sekali"
+    rows = [row(1, t1), row(2, t2), row(3, t1), row(4, t2), row(5, t1), row(6, "unique review about the airport shuttle and late check in")]
+    assert sorted((o["review_id"], o["duplicate_of"]) for o in run(rows)) == [(3, 1), (4, 2), (5, 1)]

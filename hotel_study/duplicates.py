@@ -9,8 +9,10 @@ import unicodedata
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-CJK = re.compile("[぀-ヿ㐀-鿿가-힣฀-๿]")
-CHUNK = 2000
+SCRIPT = "぀-ヿ㐀-鿿가-힣"
+ANY = re.compile(f"[{SCRIPT}฀-๿]")  # all characters of the space-less scripts, incl. Thai combining marks
+LETTER = re.compile(f"[{SCRIPT}ก-ะาำเ-ๆ]")  # what counts as a word: Thai letters, not tone/vowel marks
+CHUNK = 500  # rows per product block; about 280 MB at 47k docs (the char n-gram product is dense)
 
 
 def normalise(text: str) -> str:
@@ -21,14 +23,16 @@ def normalise(text: str) -> str:
 
 def word_count(text: str) -> int:
     # every CJK/kana/Hangul/Thai character counts as one word (no spaces in those scripts)
-    return len(CJK.findall(text)) + len(CJK.sub(" ", text).split())
+    return len(LETTER.findall(text)) + len(ANY.sub(" ", text).split())
 
 
 def find_duplicates(rows: list[dict], min_words: int, similarity: float, ngram_range: tuple[int, int]) -> list[dict]:
-    rows = [r for r in rows if word_count(normalise(r["text"])) >= min_words]
-    if len(rows) < 2:
+    pairs = [(r, normalise(r["text"])) for r in rows]
+    pairs = [(r, t) for r, t in pairs if word_count(t) >= min_words]
+    if len(pairs) < 2:
         return []
-    texts = [normalise(r["text"]) for r in rows]
+    rows = [r for r, _ in pairs]
+    texts = [t for _, t in pairs]
     parent = list(range(len(rows)))
 
     def find(x):
@@ -46,10 +50,13 @@ def find_duplicates(rows: list[dict], min_words: int, similarity: float, ngram_r
     m = TfidfVectorizer(analyzer="char_wb", ngram_range=ngram_range).fit_transform(texts).tocsr()
     mt = m.T.tocsc()
     for s in range(0, len(rows), CHUNK):
-        sims = (m[s:s + CHUNK] @ mt).tocoo()
-        for a, b, v in zip(sims.row, sims.col, sims.data):
-            if s + a < b and v >= similarity:
-                union(s + a, b)
+        # only columns >= s: pairs i<j are covered once; threshold vectorised so no Python loop over the dense product
+        p = (m[s:s + CHUNK] @ mt[:, s:]).tocsr()
+        p.data[p.data < similarity] = 0
+        p.eliminate_zeros()
+        p = p.tocoo()
+        for a, b in zip(p.row[p.col > p.row], p.col[p.col > p.row]):
+            union(s + int(a), s + int(b))
 
     groups = {}
     for i in range(len(rows)):
