@@ -120,3 +120,8 @@ def test_padding_does_not_make_unrelated_reviews_similar():
     a = "Sangat memuaskan kamar bersih rapih staf ramah lokasi strategis dekat pantai" + pad
     b = "Terrible stay noisy room rude reception broken air conditioner never again here" + pad
     assert run([row(1, a), row(2, b)]) == []
+
+
+def test_normalise_drops_emoji_joiners_and_variation_selectors():
+    assert normalise("Mantap❤️‍\U0001f525❤️‍\U0001f525❤️‍\U0001f525") == "mantap"
+    assert normalise("ok \U0001f44d\U0001f3fb\U0001f44d\U0001f3fb") == "ok"

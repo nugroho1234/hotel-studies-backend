@@ -23,7 +23,7 @@ CHUNK = 500  # rows per product block; about 280 MB at 47k docs (the char n-gram
 
 def normalise(text: str) -> str:
     t = unicodedata.normalize("NFKC", text).lower()
-    t = "".join(c for c in t if unicodedata.category(c)[0] not in "PS")
+    t = "".join(c for c in t if unicodedata.category(c)[0] not in "PS" and unicodedata.category(c) != "Cf" and not "\ufe00" <= c <= "\ufe0f")  # also joiners and emoji variation selectors
     t = re.sub(r"(.)\1{2,}", r"\1", t)  # padding such as 1000000000 or goodddd would inflate char n-gram similarity
     return " ".join(t.split())
 
