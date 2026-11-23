@@ -6,8 +6,14 @@ Pure functions: thresholds are parameters (config `duplicate_screen`), nothing h
 """
 import re
 import unicodedata
+from pathlib import Path
+
+import pandas as pd
 
 from sklearn.feature_extraction.text import TfidfVectorizer
+
+from hotel_study.config import load_config
+from hotel_study.db import connect
 
 SCRIPT = "぀-ヿ㐀-鿿가-힣"
 ANY = re.compile(f"[{SCRIPT}฀-๿]")  # all characters of the space-less scripts, incl. Thai combining marks
@@ -76,3 +82,35 @@ def find_duplicates(rows: list[dict], min_words: int, similarity: float, ngram_r
                         "similarity": 1.0 if same else float(m[i].multiply(m[o]).sum()),
                         "same_reviewer": ho is not None and ho == hi})
     return sorted(out, key=lambda d: d["review_id"])
+
+
+def summarise(flags: list[dict], hotel_of: dict[int, int]) -> dict:
+    within = sum(hotel_of[f["review_id"]] == hotel_of[f["duplicate_of"]] for f in flags)
+    return {"flagged": len(flags), "exact": sum(f["method"] == "exact" for f in flags), "similar": sum(f["method"] == "similar" for f in flags),
+            "same_reviewer": sum(f["same_reviewer"] for f in flags), "within_hotel": within, "cross_hotel": len(flags) - within}
+
+
+def run(out_path: str = "output/duplicate_screen.csv") -> str:
+    cfg = load_config()["duplicate_screen"]
+    with connect() as conn:  # the block commits (or rolls back) the delete and the inserts together
+        rows = [dict(zip(("review_id", "hotel_id", "published_date", "user_id_hash", "text"), r)) for r in conn.execute(
+            "SELECT r.review_id, r.hotel_id, r.published_date, r.user_id_hash, coalesce(r.coding_text, r.text) FROM reviews r "
+            "JOIN hotels h USING (hotel_id) WHERE r.is_selected AND h.in_final_sample AND coalesce(r.coding_text, r.text) IS NOT NULL").fetchall()]
+        flags = find_duplicates(rows, cfg["min_words"], cfg["similarity"], tuple(cfg["ngram_range"]))
+        conn.execute("DELETE FROM duplicate_flags")
+        with conn.cursor() as cur:
+            cur.executemany("INSERT INTO duplicate_flags (review_id, duplicate_of, method, similarity, same_reviewer, run_at) VALUES (%s,%s,%s,%s,%s,now())",
+                            [(f["review_id"], f["duplicate_of"], f["method"], round(f["similarity"], 4), f["same_reviewer"]) for f in flags])
+    by = {r["review_id"]: r for r in rows}
+    hotel_of = {k: r["hotel_id"] for k, r in by.items()}
+    skipped = sum(word_count(normalise(r["text"])) < cfg["min_words"] for r in rows)
+    Path(out_path).parent.mkdir(exist_ok=True)
+    pd.DataFrame([{"review_id": f["review_id"], "duplicate_of": f["duplicate_of"], "hotel_id": by[f["review_id"]]["hotel_id"],
+                   "duplicate_of_hotel_id": by[f["duplicate_of"]]["hotel_id"], "method": f["method"], "similarity": round(f["similarity"], 4),
+                   "same_reviewer": f["same_reviewer"], "published_date": by[f["review_id"]]["published_date"],
+                   "duplicate_of_published_date": by[f["duplicate_of"]]["published_date"], "text": by[f["review_id"]]["text"],
+                   "duplicate_of_text": by[f["duplicate_of"]]["text"]} for f in flags]).to_csv(out_path, index=False)
+    s = summarise(flags, hotel_of)
+    return (f"Screened {len(rows) - skipped} reviews ({skipped} skipped, under {cfg['min_words']} words).\n"
+            f"Flagged {s['flagged']}: {s['exact']} exact, {s['similar']} similar (cosine >= {cfg['similarity']}).\n"
+            f"Same reviewer: {s['same_reviewer']}. Within one hotel: {s['within_hotel']}, across hotels: {s['cross_hotel']}.\nWrote {out_path}.")

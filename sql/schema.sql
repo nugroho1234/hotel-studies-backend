@@ -284,3 +284,14 @@ CREATE TABLE IF NOT EXISTS llm_review_flags (
   PRIMARY KEY (run_id, review_id)
 );
 ALTER TABLE llm_review_flags ENABLE ROW LEVEL SECURITY;
+
+-- ===== Duplicate screen (flags only; no review is removed) =====
+CREATE TABLE IF NOT EXISTS duplicate_flags (
+  review_id bigint PRIMARY KEY REFERENCES reviews(review_id),
+  duplicate_of bigint NOT NULL REFERENCES reviews(review_id),
+  method text NOT NULL CHECK (method IN ('exact','similar')),
+  similarity numeric(5,4) NOT NULL,
+  same_reviewer boolean NOT NULL,
+  run_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE duplicate_flags ENABLE ROW LEVEL SECURITY;  -- no policy: only the owner and the Python backend read it

@@ -260,6 +260,14 @@ def scan_mixed_language_cmd() -> None:
     typer.echo(scan())
 
 
+@app.command("duplicate-screen")
+def duplicate_screen_cmd() -> None:
+    """Flag selected reviews whose text duplicates an earlier one (exact or TF-IDF cosine); replaces duplicate_flags, writes output/duplicate_screen.csv."""
+    from hotel_study.duplicates import run
+
+    typer.echo(run())
+
+
 @app.command("apply-language-rules")
 def apply_language_rules_cmd(apply: Annotated[bool, typer.Option("--apply", help="Write to the database (default: dry run)")] = False) -> None:
     """Apply the language rules of 2026-11-22: exclusions, coding text, set clean-up, selection re-run, log."""

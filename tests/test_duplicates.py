@@ -100,3 +100,10 @@ def test_several_groups():
     t1, t2 = "Very nice hotel with great breakfast and kind staff", "Kamar bersih dan pelayanan sangat ramah, sarapan enak sekali"
     rows = [row(1, t1), row(2, t2), row(3, t1), row(4, t2), row(5, t1), row(6, "unique review about the airport shuttle and late check in")]
     assert sorted((o["review_id"], o["duplicate_of"]) for o in run(rows)) == [(3, 1), (4, 2), (5, 1)]
+
+
+def test_summarise():
+    from hotel_study.duplicates import summarise
+    flags = [{"review_id": 2, "duplicate_of": 1, "method": "exact", "similarity": 1.0, "same_reviewer": True},
+             {"review_id": 4, "duplicate_of": 3, "method": "similar", "similarity": 0.93, "same_reviewer": False}]
+    assert summarise(flags, {1: 10, 2: 10, 3: 10, 4: 20}) == {"flagged": 2, "exact": 1, "similar": 1, "same_reviewer": 1, "within_hotel": 1, "cross_hotel": 1}
