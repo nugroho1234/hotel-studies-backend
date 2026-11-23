@@ -10,13 +10,28 @@ def test_align_finds_phrases_in_order_and_flags_missing():
     assert align(review, ["no such text"]) == [None]
 
 
+ITEM_JSON = '{"text": "x", "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flag": null}'
+GOOD = '{"phrases": [' + ITEM_JSON + '], "not_guest": false}'
+GOOD_L = '{"labels": [{"n": 1, "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flag": null}], "not_guest": true}'
+
+
 def test_parse_rejects_bad_label_and_accepts_wrapped_json():
-    good = '{"phrases": [{"text": "x", "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flag": null}]}'
-    assert parse("split_label", "Here you go:\n" + good)[0]["label"] == "TAN"
+    items, ng = parse("split_label", "Here you go:\n" + GOOD)
+    assert items[0]["label"] == "TAN" and ng is False
     with pytest.raises(ValueError):
-        parse("split_label", good.replace("TAN", "XXX"))
+        parse("split_label", GOOD.replace("TAN", "XXX"))
     with pytest.raises(ValueError):
-        parse("split_label", '{"phrases": []}')
+        parse("split_label", '{"phrases": [], "not_guest": false}')
+
+
+def test_parse_not_guest_required_bool():
+    assert parse("label_only", GOOD_L)[1] is True
+    for rt, good in (("split_label", GOOD), ("label_only", GOOD_L)):
+        key = "phrases" if rt == "split_label" else "labels"
+        with pytest.raises(ValueError):
+            parse(rt, good.replace(', "not_guest": false', "").replace(', "not_guest": true', ""))
+        with pytest.raises(ValueError):
+            parse(rt, good.replace("false", '"no"').replace(': true}', ': "no"}'))
 
 
 def test_cost():

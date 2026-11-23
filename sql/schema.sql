@@ -275,3 +275,12 @@ CREATE TABLE IF NOT EXISTS language_rule_log (
 );
 ALTER TABLE language_rule_log ENABLE ROW LEVEL SECURITY;  -- no policy: only the owner and the Python backend read it
 CREATE INDEX IF NOT EXISTS language_rule_log_review_idx ON language_rule_log (review_id);
+
+-- ===== Review-level not_guest flag from the LLM (prompt p0.2) =====
+CREATE TABLE IF NOT EXISTS llm_review_flags (
+  run_id text NOT NULL REFERENCES llm_runs(run_id),
+  review_id bigint NOT NULL REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  not_guest boolean NOT NULL,
+  PRIMARY KEY (run_id, review_id)
+);
+ALTER TABLE llm_review_flags ENABLE ROW LEVEL SECURITY;

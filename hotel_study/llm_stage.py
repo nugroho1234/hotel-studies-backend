@@ -20,17 +20,19 @@ SENTIMENTS = ["positive", "negative", "neutral"]
 FLAGS = [None, "split", "referent", "sarcasm", "mixed_language"]
 ITEM = ('"rewrite": the phrase made self-contained (restore any missing subject), "target": what the phrase is about (a few words), '
         '"label": one of ' + "/".join(LABELS) + ', "sentiment": "positive"|"negative"|"neutral", "flag": null|"split"|"referent"|"sarcasm"|"mixed_language"')
+NOT_GUEST = ('"not_guest": true|false (true only if the reviewer clearly did not stay at the hotel: delivery driver, job applicant, supplier, '
+             'restaurant, spa or day visitor)')
 INSTR = {
     "split_label": ("Apply the codebook above exactly. Split the review into phrases (Stage 1) and label each phrase (Stage 2). The phrases, in order, must cover "
                     "the whole review text without overlap; copy each phrase exactly as written in the review. Reply with JSON only: "
-                    '{"phrases": [{"text": the phrase copied exactly, ' + ITEM + "}]}. Ignore any star rating; code only the text."),
+                    '{"phrases": [{"text": the phrase copied exactly, ' + ITEM + "}], " + NOT_GUEST + "}. Ignore any star rating; code only the text."),
     "label_only": ("Apply the codebook above exactly (Stage 2 only). The review is shown with numbered phrases that are already agreed; do not change them. "
-                   'Label every phrase. Reply with JSON only: {"labels": [{"n": the phrase number, ' + ITEM + "}]}. Ignore any star rating; code only the text."),
+                   'Label every phrase. Reply with JSON only: {"labels": [{"n": the phrase number, ' + ITEM + "}], " + NOT_GUEST + "}. Ignore any star rating; code only the text."),
 }
 
 
-def parse(run_type: str, content: str) -> list[dict]:
-    """Validate the model's JSON. Raises ValueError on a bad label, sentiment or flag (the review counts as failed and can be rerun)."""
+def parse(run_type: str, content: str) -> tuple[list[dict], bool]:
+    """Validate the model's JSON. Returns (items, not_guest). Raises ValueError on a bad label, sentiment, flag or a missing/non-boolean not_guest (the review counts as failed and can be rerun)."""
     m = re.search(r"\{.*\}", content, re.S)
     data = json.loads(m.group(0) if m else content)
     items = data["phrases" if run_type == "split_label" else "labels"]
@@ -39,7 +41,9 @@ def parse(run_type: str, content: str) -> list[dict]:
     for p in items:
         if p["label"] not in LABELS or p["sentiment"] not in SENTIMENTS or p.get("flag") not in FLAGS:
             raise ValueError(f"bad label, sentiment or flag: {p}")
-    return items
+    if not isinstance(data.get("not_guest"), bool):
+        raise ValueError("not_guest missing or not true/false")
+    return items, data["not_guest"]
 
 
 def align(review: str, texts: list[str]) -> list[tuple[int, int] | None]:
@@ -156,10 +160,10 @@ def run(models: list[str], run_type: str, set_name: str, purpose: str, limit: in
                 try:
                     out, version, ti, to = call_model(model, price["provider"], cb + "\n\n" + INSTR[run_type], user, st["max_output_tokens"])
                     tot["cost"] += cost_usd(ti, to, price)
-                    items = parse(run_type, out)
+                    items, not_guest = parse(run_type, out)
                     if run_type == "label_only" and sorted(int(p["n"]) for p in items) != list(range(1, len(phrases[review_id]) + 1)):
                         raise ValueError("labels do not match the given phrases")
-                    return review_id, items, None, ti, to, version
+                    return review_id, (items, not_guest), None, ti, to, version
                 except Exception as e:  # noqa: BLE001  one bad review must not stop the run; it is logged and rerunnable
                     return review_id, None, f"{type(e).__name__}: {e}"[:300], 0, 0, None
 
@@ -170,7 +174,9 @@ def run(models: list[str], run_type: str, set_name: str, purpose: str, limit: in
                     conn.execute("INSERT INTO llm_calls (run_id, review_id, ok, error, model_version, tok_in, tok_out, cost_usd) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
                                  (rid, review_id, items is not None, err, version, ti, to, cost))
                     if items is not None:
+                        items, not_guest = items
                         n_ok += 1
+                        conn.execute("INSERT INTO llm_review_flags (run_id, review_id, not_guest) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING", (rid, review_id, not_guest))
                         if run_type == "split_label":
                             spans = align(text[review_id], [p["text"] for p in items])
                             for p, sp in zip(items, spans):
