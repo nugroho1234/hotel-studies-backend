@@ -355,19 +355,22 @@ $$ SELECT public.app_role() = 'coder'
                    AND NOT EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = a.review_id AND s.coder = auth.uid())) $$;
 
 -- Coder queue for labelling: agreed phrases with the coder's own label. Review text only (no title, rating, hotel, other coder).
+DROP FUNCTION IF EXISTS label_queue(text);   -- the return type gained a column (not_guest); grants are re-added below
 CREATE OR REPLACE FUNCTION label_queue(p_set text)
 RETURNS TABLE (review_id bigint, lang text, body text, phrase_id bigint, start_offset integer, end_offset integer, phrase_text text,
-               dimension text, sentiment text, finished boolean)
+               dimension text, sentiment text, finished boolean, not_guest boolean)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.label_access l WHERE l.set_name = p_set AND l.is_open) THEN RAISE EXCEPTION 'labelling of set % is not open', p_set; END IF;
   RETURN QUERY
     SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), a.phrase_id, a.start_offset, a.end_offset, a.phrase_text, h.dimension, h.sentiment,
-           EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid())
+           EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid()),
+           coalesce(ng.is_flag, false)
     FROM public.reviews r
     JOIN public.agreed_phrases a ON a.review_id = r.review_id
     LEFT JOIN public.human_labels h ON h.phrase_id = a.phrase_id AND h.coder = auth.uid()
+    LEFT JOIN public.not_guest_flags ng ON ng.review_id = r.review_id AND ng.coder = auth.uid()
     WHERE ((p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev') AND NOT r.round_closed) OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
     ORDER BY md5(r.review_id::text), a.start_offset;
 END $$;
@@ -651,3 +654,105 @@ GRANT SELECT ON gold_reconfirmations, dev_rounds TO authenticated;
 GRANT EXECUTE ON FUNCTION upload_codebook(text,text,text), codebook_list(), dev_round_status(), draw_dev_round(text),
   reconfirm_gold(bigint,text,text,text), reconfirm_all_gold(text) TO authenticated;
 ANALYZE reviews;
+
+-- ===== 12. Not a guest: a per-review flag each coder ticks (the writer is not a guest of the hotel). No row = not flagged. =====
+CREATE TABLE IF NOT EXISTS not_guest_flags (
+  review_id bigint NOT NULL REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  coder uuid NOT NULL REFERENCES profiles(user_id) ON DELETE RESTRICT,
+  is_flag boolean NOT NULL,
+  saved_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (review_id, coder)
+);
+ALTER TABLE not_guest_flags ENABLE ROW LEVEL SECURITY;
+
+CREATE TABLE IF NOT EXISTS not_guest_gold (
+  review_id bigint PRIMARY KEY REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  is_flag boolean NOT NULL,
+  by_coders boolean NOT NULL,        -- true: both coders ticked the same, no discussion
+  reason text,
+  decided_by uuid REFERENCES profiles(user_id) ON DELETE RESTRICT,
+  decided_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE not_guest_gold ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS not_guest_flags_coder_select ON not_guest_flags;
+CREATE POLICY not_guest_flags_coder_select ON not_guest_flags FOR SELECT TO authenticated USING (coder = auth.uid() OR public.app_role() IN ('lead','researcher'));
+DROP POLICY IF EXISTS not_guest_gold_select ON not_guest_gold;
+CREATE POLICY not_guest_gold_select ON not_guest_gold FOR SELECT TO authenticated USING (public.app_role() IN ('lead','researcher'));
+
+-- Coder ticks or clears the flag; allowed while the review can still be labelled by this coder (same lock as save_label).
+CREATE OR REPLACE FUNCTION set_not_guest(p_review bigint, p_flag boolean) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
+  IF p_flag IS NULL THEN RAISE EXCEPTION 'flag must be true or false'; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.agreed_phrases a WHERE a.review_id = p_review AND public.can_edit_label(a.phrase_id)) THEN
+    RAISE EXCEPTION 'this review cannot be flagged now';
+  END IF;
+  INSERT INTO public.not_guest_flags (review_id, coder, is_flag) VALUES (p_review, auth.uid(), p_flag)
+    ON CONFLICT (review_id, coder) DO UPDATE SET is_flag = EXCLUDED.is_flag, saved_at = now();
+END $$;
+
+-- Lead decides a review's flag after both coders finished; a reason is required when the decision differs from either coder's tick.
+CREATE OR REPLACE FUNCTION save_not_guest_gold(p_review bigint, p_coder_a uuid, p_coder_b uuid, p_flag boolean, p_reason text) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE fa boolean; fb boolean;
+BEGIN
+  IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
+  IF p_coder_a = p_coder_b THEN RAISE EXCEPTION 'choose two different coders'; END IF;
+  IF p_flag IS NULL THEN RAISE EXCEPTION 'flag must be true or false'; END IF;
+  IF (SELECT count(*) FROM public.label_submissions s WHERE s.review_id = p_review AND s.coder IN (p_coder_a, p_coder_b)) <> 2 THEN
+    RAISE EXCEPTION 'both coders must have finished labelling this review';
+  END IF;
+  SELECT coalesce((SELECT f.is_flag FROM public.not_guest_flags f WHERE f.review_id = p_review AND f.coder = p_coder_a), false) INTO fa;
+  SELECT coalesce((SELECT f.is_flag FROM public.not_guest_flags f WHERE f.review_id = p_review AND f.coder = p_coder_b), false) INTO fb;
+  IF (p_flag <> fa OR p_flag <> fb) AND coalesce(btrim(p_reason), '') = '' THEN RAISE EXCEPTION 'a reason is required'; END IF;
+  INSERT INTO public.not_guest_gold (review_id, is_flag, by_coders, reason, decided_by) VALUES (p_review, p_flag, false, nullif(btrim(coalesce(p_reason, '')), ''), auth.uid())
+    ON CONFLICT (review_id) DO UPDATE SET is_flag = EXCLUDED.is_flag, by_coders = false, reason = EXCLUDED.reason, decided_by = EXCLUDED.decided_by, decided_at = now();
+END $$;
+
+-- Reviews where both coders finished and ticked the same (a missing row counts as not flagged) need no discussion.
+CREATE OR REPLACE FUNCTION accept_identical_not_guest(p_set text, p_coder_a uuid, p_coder_b uuid) RETURNS integer
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE n integer;
+BEGIN
+  IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
+  IF p_coder_a = p_coder_b THEN RAISE EXCEPTION 'choose two different coders'; END IF;
+  IF p_set NOT IN ('dev', 'test') THEN RAISE EXCEPTION 'only the development and test sets are adjudicated'; END IF;
+  WITH ins AS (
+    INSERT INTO public.not_guest_gold (review_id, is_flag, by_coders, decided_by)
+    SELECT r.review_id, coalesce(fa.is_flag, false), true, auth.uid()
+    FROM public.reviews r
+    LEFT JOIN public.not_guest_flags fa ON fa.review_id = r.review_id AND fa.coder = p_coder_a
+    LEFT JOIN public.not_guest_flags fb ON fb.review_id = r.review_id AND fb.coder = p_coder_b
+    WHERE ((p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev')) OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
+      AND coalesce(fa.is_flag, false) = coalesce(fb.is_flag, false)
+      AND NOT EXISTS (SELECT 1 FROM public.not_guest_gold g WHERE g.review_id = r.review_id)
+      AND (SELECT count(*) FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder IN (p_coder_a, p_coder_b)) = 2
+    RETURNING 1)
+  SELECT count(*) INTO n FROM ins;
+  RETURN n;
+END $$;
+
+-- Counts over reviews both coders finished. agreement = (both_yes + both_no) / all such reviews, NULL when there are none.
+CREATE OR REPLACE FUNCTION not_guest_agreement(p_set text, p_coder_a uuid, p_coder_b uuid)
+RETURNS TABLE (both_yes integer, both_no integer, disagree integer, agreement numeric)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF public.app_role() NOT IN ('lead','researcher') THEN RAISE EXCEPTION 'staff only'; END IF;
+  RETURN QUERY
+    WITH t AS (
+      SELECT coalesce(fa.is_flag, false) AS a, coalesce(fb.is_flag, false) AS b
+      FROM public.reviews r
+      LEFT JOIN public.not_guest_flags fa ON fa.review_id = r.review_id AND fa.coder = p_coder_a
+      LEFT JOIN public.not_guest_flags fb ON fb.review_id = r.review_id AND fb.coder = p_coder_b
+      WHERE ((p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev')) OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
+        AND (SELECT count(*) FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder IN (p_coder_a, p_coder_b)) = 2)
+    SELECT (count(*) FILTER (WHERE a AND b))::integer, (count(*) FILTER (WHERE NOT a AND NOT b))::integer, (count(*) FILTER (WHERE a <> b))::integer,
+           round(count(*) FILTER (WHERE a = b)::numeric / nullif(count(*), 0), 4)
+    FROM t;
+END $$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
+GRANT SELECT ON not_guest_flags, not_guest_gold TO authenticated;
+GRANT EXECUTE ON FUNCTION set_not_guest(bigint, boolean), save_not_guest_gold(bigint, uuid, uuid, boolean, text),
+  accept_identical_not_guest(text, uuid, uuid), not_guest_agreement(text, uuid, uuid) TO authenticated;
