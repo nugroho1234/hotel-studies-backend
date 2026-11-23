@@ -301,11 +301,11 @@ INSERT INTO label_access (set_name) VALUES ('dev'), ('test') ON CONFLICT DO NOTH
 ALTER TABLE label_access ENABLE ROW LEVEL SECURITY;
 
 -- One label (dimension) and one sentiment per phrase and coder. Dimensions: TAN tangibles, REL reliability, RES responsiveness,
--- ASS assurance, EMP empathy, VAL value, LOC location, FNB food and beverage, GEN general service, UNC unclear, NON none.
+-- ASR assurance, EMP empathy, VAL value, LOC location, FNB food and beverage, GEN general service, UNC unclear, NON none.
 CREATE TABLE IF NOT EXISTS human_labels (
   phrase_id bigint NOT NULL REFERENCES agreed_phrases(phrase_id) ON DELETE RESTRICT,
   coder uuid NOT NULL REFERENCES profiles(user_id) ON DELETE RESTRICT,
-  dimension text NOT NULL CHECK (dimension IN ('TAN','REL','RES','ASS','EMP','VAL','LOC','FNB','GEN','UNC','NON')),
+  dimension text NOT NULL CHECK (dimension IN ('TAN','REL','RES','ASR','EMP','VAL','LOC','FNB','GEN','UNC','NON')),
   sentiment text NOT NULL CHECK (sentiment IN ('positive','negative','neutral')),
   saved_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (phrase_id, coder)
@@ -404,7 +404,7 @@ END $$;
 -- ===== 10. Gold labels: labels both coders agree on, or the lead decides (with a reason and, if needed, a codebook-gap flag) =====
 CREATE TABLE IF NOT EXISTS gold_labels (
   phrase_id bigint PRIMARY KEY REFERENCES agreed_phrases(phrase_id) ON DELETE RESTRICT,
-  dimension text NOT NULL CHECK (dimension IN ('TAN','REL','RES','ASS','EMP','VAL','LOC','FNB','GEN','UNC','NON')),
+  dimension text NOT NULL CHECK (dimension IN ('TAN','REL','RES','ASR','EMP','VAL','LOC','FNB','GEN','UNC','NON')),
   sentiment text NOT NULL CHECK (sentiment IN ('positive','negative','neutral')),
   by_coders boolean NOT NULL,        -- true: both coders chose the same, no discussion
   codebook_version text,
@@ -412,6 +412,11 @@ CREATE TABLE IF NOT EXISTS gold_labels (
   decided_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE gold_labels ENABLE ROW LEVEL SECURITY;
+-- 2026-11-23: the assurance code was renamed ASS -> ASR. CREATE TABLE IF NOT EXISTS keeps old constraints, so replace them here (rerunnable).
+ALTER TABLE human_labels DROP CONSTRAINT IF EXISTS human_labels_dimension_check;
+ALTER TABLE human_labels ADD CONSTRAINT human_labels_dimension_check CHECK (dimension IN ('TAN','REL','RES','ASR','EMP','VAL','LOC','FNB','GEN','UNC','NON'));
+ALTER TABLE gold_labels DROP CONSTRAINT IF EXISTS gold_labels_dimension_check;
+ALTER TABLE gold_labels ADD CONSTRAINT gold_labels_dimension_check CHECK (dimension IN ('TAN','REL','RES','ASR','EMP','VAL','LOC','FNB','GEN','UNC','NON'));
 
 CREATE TABLE IF NOT EXISTS label_adjudication_log (
   log_id bigserial PRIMARY KEY,
@@ -624,7 +629,7 @@ DECLARE g public.gold_labels; cv text := public.current_codebook_version();
 BEGIN
   IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
   IF btrim(coalesce(p_reason, '')) = '' THEN RAISE EXCEPTION 'a reason is required'; END IF;
-  IF p_dimension NOT IN ('TAN','REL','RES','ASS','EMP','VAL','LOC','FNB','GEN','UNC','NON') OR p_sentiment NOT IN ('positive','negative','neutral') THEN RAISE EXCEPTION 'invalid label'; END IF;
+  IF p_dimension NOT IN ('TAN','REL','RES','ASR','EMP','VAL','LOC','FNB','GEN','UNC','NON') OR p_sentiment NOT IN ('positive','negative','neutral') THEN RAISE EXCEPTION 'invalid label'; END IF;
   SELECT * INTO g FROM public.gold_labels WHERE phrase_id = p_phrase;
   IF NOT FOUND THEN RAISE EXCEPTION 'this phrase has no gold label yet'; END IF;
   INSERT INTO public.gold_reconfirmations (phrase_id, old_dimension, old_sentiment, old_version, new_dimension, new_sentiment, new_version, reason, decided_by)

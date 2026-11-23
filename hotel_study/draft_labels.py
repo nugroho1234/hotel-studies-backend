@@ -11,7 +11,7 @@ import pandas as pd
 from hotel_study.config import ROOT, get_secret, load_config
 from hotel_study.db import connect
 
-LABELS = ["TAN", "REL", "RES", "ASS", "EMP", "VAL", "LOC", "FNB", "GEN", "UNC", "NON"]
+LABELS = ["TAN", "REL", "RES", "ASR", "EMP", "VAL", "LOC", "FNB", "GEN", "UNC", "NON"]
 SENTIMENTS = ["positive", "negative", "neutral"]
 INSTRUCTIONS = (
     "Apply the codebook above exactly. Split the review into phrases (Stage 1) and label each phrase (Stage 2). "

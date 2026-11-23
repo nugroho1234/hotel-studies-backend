@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 from hotel_study.config import ROOT, get_secret, load_config
 from hotel_study.db import connect
 
-LABELS = ["TAN", "REL", "RES", "ASS", "EMP", "VAL", "LOC", "FNB", "GEN", "UNC", "NON"]
+LABELS = ["TAN", "REL", "RES", "ASR", "EMP", "VAL", "LOC", "FNB", "GEN", "UNC", "NON"]
 SENTIMENTS = ["positive", "negative", "neutral"]
 FLAGS = [None, "split", "referent", "sarcasm", "mixed_language"]
 ITEM = ('"rewrite": the phrase made self-contained (restore any missing subject), "target": what the phrase is about (a few words), '

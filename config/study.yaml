@@ -59,7 +59,7 @@ llm_models:
   claude-sonnet-5-5: {provider: anthropic, input: 2.00, output: 10.00}
 llm_stage:
   max_spend_usd: 80            # owner approved 2026-11-22; the stage stops when summed llm_calls.cost_usd reaches it
-  prompt_version: p0.2
+  prompt_version: p0.3
   codebook_path: ../Codebook v0.1.md   # the owner's codebook file, outside this public repo
   workers: 4
   max_output_tokens: 8192
