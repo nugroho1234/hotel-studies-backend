@@ -107,3 +107,16 @@ def test_summarise():
     flags = [{"review_id": 2, "duplicate_of": 1, "method": "exact", "similarity": 1.0, "same_reviewer": True},
              {"review_id": 4, "duplicate_of": 3, "method": "similar", "similarity": 0.93, "same_reviewer": False}]
     assert summarise(flags, {1: 10, 2: 10, 3: 10, 4: 20}) == {"flagged": 2, "exact": 1, "similar": 1, "same_reviewer": 1, "within_hotel": 1, "cross_hotel": 1}
+
+
+def test_normalise_collapses_runs_of_three_or_more():
+    assert normalise("Good 1000000000000") == "good 10"
+    assert normalise("goodddd") == "good"  # a double letter such as the oo in "good" is kept
+    assert normalise("so soo sooo") == "so soo so"
+
+
+def test_padding_does_not_make_unrelated_reviews_similar():
+    pad = " 1" + "0" * 200
+    a = "Sangat memuaskan kamar bersih rapih staf ramah lokasi strategis dekat pantai" + pad
+    b = "Terrible stay noisy room rude reception broken air conditioner never again here" + pad
+    assert run([row(1, a), row(2, b)]) == []
