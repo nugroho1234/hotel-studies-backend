@@ -1,0 +1,83 @@
+from datetime import date
+
+from sklearn.feature_extraction.text import TfidfVectorizer
+
+from hotel_study.duplicates import find_duplicates, normalise, word_count
+
+NG = (3, 5)
+
+
+def row(i, text, d=date(2024, 1, 1), user=None, hotel=1):
+    return {"review_id": i, "hotel_id": hotel, "published_date": d, "user_id_hash": user, "text": text}
+
+
+def run(rows):
+    return find_duplicates(rows, min_words=8, similarity=0.90, ngram_range=NG)
+
+
+def cosines(texts):
+    m = TfidfVectorizer(analyzer="char_wb", ngram_range=NG).fit_transform([normalise(t) for t in texts])
+    return (m @ m.T).toarray()
+
+
+BASE = "the room was clean and the staff were friendly and helpful during our stay at this lovely hotel near the beach"
+A = BASE
+B = BASE.replace("beach", "pool")
+C = B.replace("lovely", "nice")
+SHORT12 = "the room was clean and the staff were very friendly and helpful"
+
+
+def test_word_count_whitespace_and_cjk():
+    assert word_count("one two three") == 3
+    assert word_count("ホテルは良い") == 6
+
+
+def test_normalise():
+    assert normalise(" Great  Hotel!! ") == "great hotel"
+
+
+def test_exact_duplicate_earliest_is_original():
+    t = "Very nice hotel with great breakfast and kind staff"
+    out = run([row(2, t, date(2024, 5, 1)), row(1, t.upper() + "!", date(2024, 6, 1))])
+    assert out == [{"review_id": 1, "duplicate_of": 2, "method": "exact", "similarity": 1.0, "same_reviewer": False}]
+
+
+def test_tie_by_review_id():
+    t = "Very nice hotel with great breakfast and kind staff"
+    out = run([row(5, t), row(3, t)])
+    assert [(o["review_id"], o["duplicate_of"]) for o in out] == [(5, 3)]
+
+
+def test_near_duplicate_similar():
+    a, b = SHORT12, SHORT12.replace("room", "rooms")
+    assert word_count(a) == 12 and 0.90 <= cosines([a, b])[0, 1] < 1.0
+    out = run([row(1, a, date(2024, 1, 1)), row(2, b, date(2024, 1, 2))])
+    assert len(out) == 1 and out[0]["review_id"] == 2 and out[0]["duplicate_of"] == 1
+    assert out[0]["method"] == "similar" and 0.90 <= out[0]["similarity"] < 1.0
+
+
+def test_chain_one_group():
+    c = cosines([A, B, C])
+    assert c[0, 1] >= 0.90 and c[1, 2] >= 0.90 and c[0, 2] < 0.90
+    out = run([row(1, A, date(2024, 1, 1)), row(2, B, date(2024, 1, 2)), row(3, C, date(2024, 1, 3))])
+    assert sorted((o["review_id"], o["duplicate_of"]) for o in out) == [(2, 1), (3, 1)]
+    assert all(o["method"] == "similar" for o in out)
+    assert abs(next(o for o in out if o["review_id"] == 3)["similarity"] - c[0, 2]) < 1e-9
+
+
+def test_short_texts_never_flagged():
+    seven = "great hotel with very friendly staff here"
+    assert word_count(seven) == 7
+    assert run([row(1, "Good hotel"), row(2, "Good hotel"), row(3, seven), row(4, seven)]) == []
+
+
+def test_same_reviewer_flag():
+    t = "Very nice hotel with great breakfast and kind staff"
+    flag = lambda u1, u2: run([row(1, t, user=u1), row(2, t, user=u2)])[0]["same_reviewer"]
+    assert flag("h", "h") is True
+    assert flag(None, None) is False
+    assert flag("h", "x") is False
+
+
+def test_different_texts_no_flags():
+    assert run([row(1, A), row(2, "Kamar bersih dan pelayanan sangat ramah, sarapan enak sekali, lokasi dekat pantai")]) == []

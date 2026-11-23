@@ -64,3 +64,4 @@ llm_stage:
   workers: 4
   max_output_tokens: 8192
 sample_roles: {training_size: 30, gold_size: 200, dev_size: 70, rating_bands: {low: [1, 2], mid: [3, 3], high: [4, 5]}}
+duplicate_screen: {min_words: 8, similarity: 0.90, ngram_range: [3, 5]}
