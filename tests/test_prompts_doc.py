@@ -11,4 +11,4 @@ def test_prompts_md_matches_code():
     text = DOC.read_text()
     for k, v in INSTR.items():
         assert v in text, f"prompts.md is out of date: INSTR[{k!r}]"
-    assert load_config()["llm_stage"]["prompt_version"] in text
+    assert f"- Prompt version: {load_config()['llm_stage']['prompt_version']}" in text.splitlines()
