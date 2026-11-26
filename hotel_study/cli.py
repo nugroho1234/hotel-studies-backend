@@ -274,3 +274,11 @@ def apply_language_rules_cmd(apply: Annotated[bool, typer.Option("--apply", help
     from hotel_study.language_apply import apply_language_rules
 
     typer.echo(apply_language_rules(apply))
+
+
+@app.command("osf-hotel-export")
+def osf_hotel_export_cmd() -> None:
+    """Per-hotel counts for the OSF report (scraped, excluded by reason, eligible, selected); writes output/osf_hotel_counts.csv."""
+    from hotel_study.osf_export import export
+
+    typer.echo(export())

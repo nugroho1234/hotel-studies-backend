@@ -270,3 +270,8 @@ def test_scrub_greeting_without_comma_never_eats_the_body():
     assert scrub("Dear tylerlM5959DP Thank you so much for the thoughtful review.") == "Dear [name] Thank you so much for the thoughtful review."
     assert scrub("Dear Valued Guest Thank you for staying.") == "Dear Valued Guest Thank you for staying."
     assert scrub("Dear Mr. Smith Thank you for staying with us.") == "Dear Mr. [name] Thank you for staying with us."
+
+
+def test_line_breaks_are_normalised_once_at_ingest():
+    row = flatten_review(item(text="Kamar bersih.\r\nSarapan enak.\rOk", title="A\r\nB"), "salt")
+    assert row["text"] == "Kamar bersih.\nSarapan enak.\nOk" and row["title"] == "A\nB"

@@ -61,6 +61,8 @@ CREATE TABLE IF NOT EXISTS human_splits (
   created_at timestamptz NOT NULL DEFAULT now(),
   CHECK (end_offset > start_offset)
 );
+-- The text of the phrase as the coder saw it; the trigger below rejects a save where it differs from the review text at these offsets.
+ALTER TABLE human_splits ADD COLUMN IF NOT EXISTS span_text text NOT NULL;
 CREATE INDEX IF NOT EXISTS human_splits_review_coder_idx ON human_splits (review_id, coder);
 ALTER TABLE human_splits ENABLE ROW LEVEL SECURITY;
 
@@ -102,6 +104,9 @@ BEGIN
   IF substr(t, NEW.start_offset + 1, NEW.end_offset - NEW.start_offset) ~ '^\s|\s$' THEN
     RAISE EXCEPTION 'phrase must not start or end with whitespace';
   END IF;
+  IF substr(t, NEW.start_offset + 1, NEW.end_offset - NEW.start_offset) IS DISTINCT FROM NEW.span_text THEN
+    RAISE EXCEPTION 'phrase text does not match the review text at [%, %)', NEW.start_offset, NEW.end_offset;
+  END IF;
   IF EXISTS (SELECT 1 FROM public.human_splits h WHERE h.review_id = NEW.review_id AND h.coder = NEW.coder
              AND h.split_id <> NEW.split_id AND h.start_offset < NEW.end_offset AND h.end_offset > NEW.start_offset) THEN
     RAISE EXCEPTION 'phrases must not overlap';
@@ -111,10 +116,25 @@ END $$;
 DROP TRIGGER IF EXISTS human_splits_check_trg ON human_splits;
 CREATE TRIGGER human_splits_check_trg BEFORE INSERT OR UPDATE ON human_splits FOR EACH ROW EXECUTE FUNCTION human_splits_check();
 
+-- Once anyone has split or agreed phrases of a review, its text and coding text are frozen: offsets refer to them.
+CREATE OR REPLACE FUNCTION reviews_text_frozen() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.human_splits WHERE review_id = OLD.review_id)
+     OR EXISTS (SELECT 1 FROM public.agreed_phrases WHERE review_id = OLD.review_id) THEN
+    RAISE EXCEPTION 'review % has phrases saved: its text and coding_text cannot change', OLD.review_id;
+  END IF;
+  RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS reviews_text_frozen_trg ON reviews;
+CREATE TRIGGER reviews_text_frozen_trg BEFORE UPDATE OF text, coding_text ON reviews FOR EACH ROW
+  WHEN (OLD.text IS DISTINCT FROM NEW.text OR OLD.coding_text IS DISTINCT FROM NEW.coding_text) EXECUTE FUNCTION reviews_text_frozen();
+
 -- Every non-space character covered, no gaps (overlaps are blocked by the trigger).
 CREATE OR REPLACE FUNCTION split_complete(p_review bigint, p_coder uuid) RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 DECLARE t text; prev integer := 0; n integer := 0; r record;
 BEGIN
+  IF EXISTS (SELECT 1 FROM public.eligibility_decisions d WHERE d.review_id = p_review AND d.coder = p_coder AND NOT d.eligible)
+     AND NOT EXISTS (SELECT 1 FROM public.eligibility_gold g WHERE g.review_id = p_review AND g.eligible) THEN RETURN true; END IF;   -- excluded by this coder, not overruled
   SELECT coalesce(x.coding_text, x.text) INTO t FROM public.reviews x WHERE x.review_id = p_review;
   FOR r IN SELECT h.start_offset s, h.end_offset e FROM public.human_splits h WHERE h.review_id = p_review AND h.coder = p_coder ORDER BY h.start_offset LOOP
     n := n + 1;
@@ -130,27 +150,29 @@ CREATE INDEX IF NOT EXISTS reviews_gold_idx ON reviews (review_id) WHERE gold_se
 
 -- ===== 5. Functions the web app calls =====
 -- Coder queue: review_id, language and text only (no title, rating, hotel). Same fixed order for every coder.
-CREATE OR REPLACE FUNCTION coder_queue(p_set text) RETURNS TABLE (review_id bigint, lang text, body text, pos integer, finished boolean)
+DROP FUNCTION IF EXISTS coder_queue(text);   -- the return type gained a column (excluded)
+CREATE OR REPLACE FUNCTION coder_queue(p_set text) RETURNS TABLE (review_id bigint, lang text, body text, pos integer, finished boolean, excluded text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.set_access a WHERE a.set_name = p_set AND a.is_open) THEN RAISE EXCEPTION 'set % is not open', p_set; END IF;
   RETURN QUERY
     SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), (row_number() OVER (ORDER BY md5(r.review_id::text)))::integer,
-           EXISTS (SELECT 1 FROM public.split_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid())
+           EXISTS (SELECT 1 FROM public.split_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid()),
+           (SELECT d.reason FROM public.eligibility_decisions d WHERE d.review_id = r.review_id AND d.coder = auth.uid() AND NOT d.eligible)
     FROM public.reviews r WHERE r.is_selected AND ((p_set = 'training' AND r.is_training) OR (p_set = 'dev' AND r.gold_set IN ('dev_set','supp_rel_dev') AND NOT r.round_closed)
                                 OR (p_set = 'test' AND r.gold_set IN ('test_set','supp_rel_test')))
     ORDER BY md5(r.review_id::text);
 END $$;
 
--- Autosave: replace the signed-in coder's phrases of one review in one step (all or nothing). p_phrases = [{"start":0,"end":15}, ...].
+-- Autosave: replace the signed-in coder's phrases of one review in one step (all or nothing). p_phrases = [{"start":0,"end":15,"text":"The room is old"}, ...].
 -- The row trigger still checks bounds, whitespace and overlap. Partial coverage is allowed here; finish_set demands full coverage.
 CREATE OR REPLACE FUNCTION save_splits(p_review bigint, p_phrases jsonb) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF NOT public.can_edit_split(p_review) THEN RAISE EXCEPTION 'this review cannot be edited'; END IF;
   DELETE FROM public.human_splits WHERE review_id = p_review AND coder = auth.uid();
-  INSERT INTO public.human_splits (review_id, coder, start_offset, end_offset)
-    SELECT p_review, auth.uid(), (x->>'start')::integer, (x->>'end')::integer FROM jsonb_array_elements(p_phrases) x;
+  INSERT INTO public.human_splits (review_id, coder, start_offset, end_offset, span_text)
+    SELECT p_review, auth.uid(), (x->>'start')::integer, (x->>'end')::integer, x->>'text' FROM jsonb_array_elements(p_phrases) x;
 END $$;
 
 -- Finish set: all reviews of the set must be fully covered; then they are locked.
@@ -761,3 +783,82 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT SELECT ON not_guest_flags, not_guest_gold TO authenticated;
 GRANT EXECUTE ON FUNCTION set_not_guest(bigint, boolean), save_not_guest_gold(bigint, uuid, uuid, boolean, text),
   accept_identical_not_guest(text, uuid, uuid), not_guest_agreement(text, uuid, uuid) TO authenticated;
+
+-- ===== 13. Eligibility (E1 language, E2 translation duplicate, E3 not a guest): each coder decides before Stage 1; the lead adjudicates =====
+-- An adjudicated exclusion sets reviews.exclusion_reason and takes the review out of the sample at once (is_selected = false). Reviews in the hotel's
+-- 300 are replaced by the next newest eligible review when select-reviews is rerun; reviews in a coded set (pilot, training, gold, dev) are removed, not replaced (decision 1.3).
+CREATE TABLE IF NOT EXISTS eligibility_decisions (
+  review_id bigint NOT NULL REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  coder uuid NOT NULL REFERENCES profiles(user_id) ON DELETE RESTRICT,
+  eligible boolean NOT NULL,
+  reason text,
+  codebook_version text,
+  saved_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (review_id, coder),
+  CHECK ((eligible AND reason IS NULL) OR (NOT eligible AND reason IN ('E1_language', 'E2_translation_duplicate', 'E3_not_guest')))
+);
+ALTER TABLE eligibility_decisions ENABLE ROW LEVEL SECURITY;
+CREATE TABLE IF NOT EXISTS eligibility_gold (
+  review_id bigint PRIMARY KEY REFERENCES reviews(review_id) ON DELETE RESTRICT,
+  eligible boolean NOT NULL,
+  reason text,
+  rationale text NOT NULL,
+  rule_update boolean NOT NULL DEFAULT false,
+  source text NOT NULL CHECK (source IN ('coders', 'llm_e3_check')),
+  codebook_version text,
+  decided_by uuid REFERENCES profiles(user_id) ON DELETE RESTRICT,
+  decided_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((eligible AND reason IS NULL) OR (NOT eligible AND reason IN ('E1_language', 'E2_translation_duplicate', 'E3_not_guest')))
+);
+ALTER TABLE eligibility_gold ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS eligibility_decisions_select ON eligibility_decisions;
+CREATE POLICY eligibility_decisions_select ON eligibility_decisions FOR SELECT TO authenticated USING (coder = auth.uid() OR public.app_role() IN ('lead','researcher'));
+DROP POLICY IF EXISTS eligibility_gold_select ON eligibility_gold;
+CREATE POLICY eligibility_gold_select ON eligibility_gold FOR SELECT TO authenticated USING (public.app_role() IN ('lead','researcher'));
+
+-- Coder decides: eligible (p_reason null) or excluded with a reason. Same lock as splitting (set open, not finished).
+CREATE OR REPLACE FUNCTION set_eligibility(p_review bigint, p_eligible boolean, p_reason text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF NOT public.can_edit_split(p_review) THEN RAISE EXCEPTION 'this review cannot be edited'; END IF;
+  INSERT INTO public.eligibility_decisions (review_id, coder, eligible, reason, codebook_version)
+    VALUES (p_review, auth.uid(), p_eligible, CASE WHEN p_eligible THEN NULL ELSE p_reason END, public.current_codebook_version())
+    ON CONFLICT (review_id, coder) DO UPDATE SET eligible = EXCLUDED.eligible, reason = EXCLUDED.reason, codebook_version = EXCLUDED.codebook_version, saved_at = now();
+END $$;
+
+-- Lead decides one review: after a coder exclusion, or after a manual check of a review the LLM flagged as not a guest (p_source 'llm_e3_check').
+CREATE OR REPLACE FUNCTION adjudicate_eligibility(p_review bigint, p_eligible boolean, p_reason text, p_rationale text, p_rule_update boolean DEFAULT false, p_source text DEFAULT 'coders')
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
+  IF coalesce(btrim(p_rationale), '') = '' THEN RAISE EXCEPTION 'a rationale is required'; END IF;
+  IF p_source = 'llm_e3_check' AND NOT p_eligible AND p_reason <> 'E3_not_guest' THEN RAISE EXCEPTION 'an LLM check can only confirm E3_not_guest'; END IF;
+  INSERT INTO public.eligibility_gold (review_id, eligible, reason, rationale, rule_update, source, codebook_version, decided_by)
+    VALUES (p_review, p_eligible, CASE WHEN p_eligible THEN NULL ELSE p_reason END, btrim(p_rationale), coalesce(p_rule_update, false), p_source, public.current_codebook_version(), auth.uid())
+    ON CONFLICT (review_id) DO UPDATE SET eligible = EXCLUDED.eligible, reason = EXCLUDED.reason, rationale = EXCLUDED.rationale, rule_update = EXCLUDED.rule_update,
+      source = EXCLUDED.source, codebook_version = EXCLUDED.codebook_version, decided_by = EXCLUDED.decided_by, decided_at = now();
+  IF p_eligible THEN
+    UPDATE public.reviews SET exclusion_reason = NULL WHERE review_id = p_review AND exclusion_reason IN ('E1_language', 'E2_translation_duplicate', 'E3_not_guest');
+  ELSE
+    UPDATE public.reviews SET exclusion_reason = p_reason, is_selected = false, selection_rank = NULL WHERE review_id = p_review;
+  END IF;
+END $$;
+
+-- Lead queue: reviews a coder excluded, and reviews the LLM flagged as not a guest, that have no decision yet.
+CREATE OR REPLACE FUNCTION eligibility_queue() RETURNS TABLE (review_id bigint, lang text, body text, source text, decisions jsonb)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
+  RETURN QUERY
+    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text),
+           CASE WHEN EXISTS (SELECT 1 FROM public.eligibility_decisions d WHERE d.review_id = r.review_id AND NOT d.eligible) THEN 'coders' ELSE 'llm_e3_check' END,
+           coalesce((SELECT jsonb_agg(jsonb_build_object('coder', d.coder, 'eligible', d.eligible, 'reason', d.reason) ORDER BY d.coder) FROM public.eligibility_decisions d WHERE d.review_id = r.review_id), '[]')
+    FROM public.reviews r
+    WHERE NOT EXISTS (SELECT 1 FROM public.eligibility_gold g WHERE g.review_id = r.review_id)
+      AND (EXISTS (SELECT 1 FROM public.eligibility_decisions d WHERE d.review_id = r.review_id AND NOT d.eligible)
+           OR EXISTS (SELECT 1 FROM public.llm_review_flags f WHERE f.review_id = r.review_id AND f.not_guest))
+    ORDER BY r.review_id;
+END $$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
+GRANT SELECT ON eligibility_decisions, eligibility_gold TO authenticated;
+GRANT EXECUTE ON FUNCTION coder_queue(text), set_eligibility(bigint, boolean, text), adjudicate_eligibility(bigint, boolean, text, text, boolean, text), eligibility_queue() TO authenticated;

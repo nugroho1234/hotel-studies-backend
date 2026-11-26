@@ -127,6 +127,11 @@ def _non_negative(v):
     return v if isinstance(v, int) and v >= 0 else None
 
 
+def _lf(t):
+    """Line breaks become \\n once, at ingest; the stored text never changes afterwards (coder offsets refer to it)."""
+    return t.replace("\r\n", "\n").replace("\r", "\n") if isinstance(t, str) else t
+
+
 def flatten_review(item: dict, salt: str, labels: dict | None = None) -> dict:
     """Map one raw Apify item to PRD section 4 reviews columns. PII is never copied."""
     user, owner = item.get("userProfile") or {}, item.get("ownerResponse") or {}
@@ -145,7 +150,7 @@ def flatten_review(item: dict, salt: str, labels: dict | None = None) -> dict:
         "created_date": _date(item.get("createdDate")), "published_date": _date(item.get("publishedDate")),
         "publish_platform": item.get("publishPlatform"), "rating": item.get("rating"),
         "language": item.get("language"), "original_language": item.get("originalLanguage"),
-        "translation_type": item.get("translationType"), "title": item.get("title"), "text": item.get("text"),
+        "translation_type": item.get("translationType"), "title": _lf(item.get("title")), "text": _lf(item.get("text")),
         "url": item.get("url"), "helpful_votes": _non_negative(item.get("helpfulVotes")), "mcid": item.get("mcid"),
         "trip_info_stay_date": _date(trip.get("stayDate")), "trip_info_trip_type": trip.get("tripType"),
         **{f"subrating_{k}": None for k in ("value", "rooms", "location", "cleanliness", "service", "sleep_quality")},

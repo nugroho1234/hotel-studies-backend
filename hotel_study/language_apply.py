@@ -52,7 +52,7 @@ def apply_language_rules(apply: bool = False) -> str:
             cur = conn.execute("SELECT * FROM pilot_sample ORDER BY pilot_id")
             w.writerow([c.name for c in cur.description]); w.writerows(cur.fetchall())
         before = {r[0] for r in conn.execute("SELECT review_id FROM reviews WHERE is_selected").fetchall()}
-        conn.execute("UPDATE reviews SET exclusion_reason = NULL, coding_text = NULL WHERE exclusion_reason IS NOT NULL OR coding_text IS NOT NULL")
+        conn.execute("UPDATE reviews SET exclusion_reason = NULL, coding_text = NULL WHERE exclusion_reason IN ('rule1','mainly_other','rule4') OR coding_text IS NOT NULL")
         log = lambda rid, action, rule=None, reason=None, spans=None, detail=None: conn.execute(
             "INSERT INTO language_rule_log (batch, review_id, action, rule, reason, spans, detail) VALUES (%s,%s,%s,%s,%s,%s,%s)",
             (BATCH, rid, action, rule, reason, json.dumps(spans) if spans is not None else None, detail))

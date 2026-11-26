@@ -263,7 +263,7 @@ ALTER TABLE llm_phrase_codes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS exclusion_reason text;  -- rule1 | mainly_other | rule4: not eligible, never selected
 ALTER TABLE reviews ADD COLUMN IF NOT EXISTS coding_text text;       -- Rule 2: text with the other-language blocks removed; NULL = the original text is coded
 ALTER TABLE reviews DROP CONSTRAINT IF EXISTS reviews_exclusion_reason_check;
-ALTER TABLE reviews ADD CONSTRAINT reviews_exclusion_reason_check CHECK (exclusion_reason IN ('rule1','mainly_other','rule4'));
+ALTER TABLE reviews ADD CONSTRAINT reviews_exclusion_reason_check CHECK (exclusion_reason IN ('rule1','mainly_other','rule4','E1_language','E2_translation_duplicate','E3_not_guest'));  -- the E codes come from coder/lead eligibility decisions
 ALTER TABLE hotels ADD COLUMN IF NOT EXISTS n_rule_excluded integer NOT NULL DEFAULT 0;  -- language-eligible reviews excluded by the rules
 CREATE TABLE IF NOT EXISTS language_rule_log (
   log_id bigserial PRIMARY KEY,
