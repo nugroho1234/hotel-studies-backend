@@ -20,14 +20,14 @@ conn = connect()
 try:
     coder = conn.execute("SELECT user_id FROM profiles WHERE role='coder' ORDER BY user_id LIMIT 1").fetchone()[0]
     lead = conn.execute("SELECT user_id FROM profiles WHERE role='lead' LIMIT 1").fetchone()[0]
-    r1, r2 = [r[0] for r in conn.execute("SELECT review_id FROM reviews WHERE is_training AND is_selected ORDER BY review_id LIMIT 2").fetchall()]
-    conn.execute("UPDATE set_access SET is_open = true WHERE set_name = 'training'")
+    r1, r2 = [r[0] for r in conn.execute("SELECT review_id FROM reviews WHERE gold_set = 'dev_set' AND is_selected AND NOT round_closed ORDER BY review_id LIMIT 2").fetchall()]
+    conn.execute("UPDATE set_access SET is_open = true WHERE set_name = 'dev'")
 
     as_user(conn, coder)
     print("bad reason:", fails(conn, "SELECT set_eligibility(%s, false, 'nonsense')", (r1,)))
     conn.execute("SELECT set_eligibility(%s, false, 'E1_language')", (r1,))
     conn.execute("SELECT set_eligibility(%s, true, NULL)", (r2,))
-    q = {r[0]: r[5] for r in conn.execute("SELECT * FROM coder_queue('training')").fetchall() if r[0] in (r1, r2)}
+    q = {r[0]: r[5] for r in conn.execute("SELECT * FROM coder_queue('dev')").fetchall() if r[0] in (r1, r2)}
     assert q == {r1: "E1_language", r2: None}, q
     conn.execute("RESET role")   # split_complete is internal (not granted to the app roles)
     assert conn.execute("SELECT split_complete(%s, %s)", (r1, coder)).fetchone()[0] is True
