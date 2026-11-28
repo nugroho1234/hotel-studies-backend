@@ -17,17 +17,24 @@ from hotel_study.db import connect
 
 LABELS = ["TAN", "REL", "RES", "ASR", "EMP", "VAL", "LOC", "FNB", "GEN", "UNC", "NON"]
 SENTIMENTS = ["positive", "negative", "neutral"]
-FLAGS = [None, "split", "referent", "sarcasm", "mixed_language"]
+# Codebook v0.2 flags, zero or more per phrase. "Unclear referent" is left out: v0.3 removes it (it overlaps UNC).
+FLAGS = ["wrong_split", "cannot_split", "sarcasm", "mixed_language", "name_sign_off", "day_visitor"]
+FLAG_HELP = ("Flags (codebook): wrong_split = the phrase still mixes two aspects or two judgements, or should not have been split; "
+             "cannot_split = a typo joined two words, so the split went at the nearest space; sarcasm = the intended meaning is the opposite of the words; "
+             "mixed_language = code-mixing made the phrase hard to read, or a whole sentence in another language was left in the text; "
+             "name_sign_off = the phrase is the reviewer's name or signature; day_visitor = the reviewer used a hotel outlet (spa, restaurant, pool club) "
+             "without staying. Use [] when no flag applies.")
 ITEM = ('"rewrite": the phrase made self-contained (restore any missing subject), "target": what the phrase is about (a few words), '
-        '"label": one of ' + "/".join(LABELS) + ', "sentiment": "positive"|"negative"|"neutral", "flag": null|"split"|"referent"|"sarcasm"|"mixed_language"')
+        '"label": one of ' + "/".join(LABELS) + ', "sentiment": "positive"|"negative"|"neutral", "flags": a list, possibly empty, of '
+        + "|".join(f'"{f}"' for f in FLAGS))
 NOT_GUEST = ('"not_guest": true|false (true only if the reviewer clearly did not stay at the hotel: delivery driver, job applicant, supplier, '
              'restaurant, spa or day visitor)')
 INSTR = {
     "split_label": ("Apply the codebook above exactly. Split the review into phrases (Stage 1) and label each phrase (Stage 2). The phrases, in order, must cover "
-                    "the whole review text without overlap; copy each phrase exactly as written in the review. Reply with JSON only: "
+                    "the whole review text without overlap; copy each phrase exactly as written in the review. " + FLAG_HELP + " Reply with JSON only: "
                     '{"phrases": [{"text": the phrase copied exactly, ' + ITEM + "}], " + NOT_GUEST + "}. Ignore any star rating; code only the text."),
     "label_only": ("Apply the codebook above exactly (Stage 2 only). The review is shown with numbered phrases that are already agreed; do not change them. "
-                   'Label every phrase. Reply with JSON only: {"labels": [{"n": the phrase number, ' + ITEM + "}], " + NOT_GUEST + "}. Ignore any star rating; code only the text."),
+                   'Label every phrase. ' + FLAG_HELP + ' Reply with JSON only: {"labels": [{"n": the phrase number, ' + ITEM + "}], " + NOT_GUEST + "}. Ignore any star rating; code only the text."),
 }
 
 
@@ -39,8 +46,9 @@ def parse(run_type: str, content: str) -> tuple[list[dict], bool]:
     if not items:
         raise ValueError("no phrases returned")
     for p in items:
-        if p["label"] not in LABELS or p["sentiment"] not in SENTIMENTS or p.get("flag") not in FLAGS:
-            raise ValueError(f"bad label, sentiment or flag: {p}")
+        p["flags"] = p.get("flags") or []   # omitted or null means no flag
+        if p["label"] not in LABELS or p["sentiment"] not in SENTIMENTS or not isinstance(p["flags"], list) or not set(p["flags"]) <= set(FLAGS):
+            raise ValueError(f"bad label, sentiment or flags: {p}")
     if not isinstance(data.get("not_guest"), bool):
         raise ValueError("not_guest missing or not true/false")
     return items, data["not_guest"]
@@ -182,16 +190,16 @@ def run(models: list[str], run_type: str, set_name: str, purpose: str, limit: in
                             for p, sp in zip(items, spans):
                                 n_unaligned += sp is None
                                 conn.execute("INSERT INTO llm_phrase_codes (review_id, run_id, span_start, span_end, rewritten_unit, target, sentiment, model_name, model_version, params, "
-                                             "prompt_version, label, phrase_text, aligned, flag, run_type) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'split_label')",
+                                             "prompt_version, label, phrase_text, aligned, flags, run_type) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'split_label')",
                                              (review_id, rid, sp and sp[0], sp and sp[1], p.get("rewrite"), p.get("target"), p["sentiment"], model, version, Jsonb(params),
-                                              st["prompt_version"], p["label"], str(p["text"]).strip(), sp is not None, p.get("flag")))
+                                              st["prompt_version"], p["label"], str(p["text"]).strip(), sp is not None, p["flags"]))
                         else:
                             given = phrases[review_id]
                             for p in items:
                                 pid, s, e, t = given[int(p["n"]) - 1]
                                 conn.execute("INSERT INTO llm_phrase_codes (review_id, run_id, span_start, span_end, rewritten_unit, target, sentiment, model_name, model_version, params, "
-                                             "prompt_version, label, phrase_text, aligned, flag, run_type, agreed_phrase_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,%s,'label_only',%s)",
-                                             (review_id, rid, s, e, p.get("rewrite"), p.get("target"), p["sentiment"], model, version, Jsonb(params), st["prompt_version"], p["label"], t, p.get("flag"), pid))
+                                             "prompt_version, label, phrase_text, aligned, flags, run_type, agreed_phrase_id) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,%s,'label_only',%s)",
+                                             (review_id, rid, s, e, p.get("rewrite"), p.get("target"), p["sentiment"], model, version, Jsonb(params), st["prompt_version"], p["label"], t, p["flags"], pid))
                     conn.commit()
             row = conn.execute("SELECT count(*) FILTER (WHERE ok), count(*) FILTER (WHERE NOT ok), coalesce(sum(tok_in),0), coalesce(sum(tok_out),0), coalesce(sum(cost_usd),0) FROM llm_calls WHERE run_id = %s", (rid,)).fetchone()
             lines.append(f"{model} {run_type}: {row[0]} ok, {row[1]} failed, {row[2]} tokens in, {row[3]} out, ${float(row[4]):.4f}" + (f", {n_unaligned} phrases not found in the review" if n_unaligned else "") + f" (run {rid})")

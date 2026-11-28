@@ -334,6 +334,10 @@ CREATE TABLE IF NOT EXISTS human_labels (
   PRIMARY KEY (phrase_id, coder)
 );
 ALTER TABLE human_labels ENABLE ROW LEVEL SECURITY;
+-- Codebook v0.2 flags (zero or more per phrase). 'Unclear referent' is left out on purpose: v0.3 removes it (it overlaps the UNC label).
+ALTER TABLE human_labels ADD COLUMN IF NOT EXISTS flags text[] NOT NULL DEFAULT '{}';
+ALTER TABLE human_labels DROP CONSTRAINT IF EXISTS human_labels_flags_check;
+ALTER TABLE human_labels ADD CONSTRAINT human_labels_flags_check CHECK (flags <@ ARRAY['wrong_split','cannot_split','sarcasm','mixed_language','name_sign_off','day_visitor']::text[]);
 
 CREATE TABLE IF NOT EXISTS label_submissions (
   review_id bigint NOT NULL REFERENCES reviews(review_id) ON DELETE RESTRICT,
@@ -378,10 +382,10 @@ $$ SELECT public.app_role() = 'coder'
                    AND NOT EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = a.review_id AND s.coder = auth.uid())) $$;
 
 -- Coder queue for labelling: agreed phrases with the coder's own label. Review text only (no title, rating, hotel, other coder).
-DROP FUNCTION IF EXISTS label_queue(text);   -- the return type gained a column (not_guest); grants are re-added below
+DROP FUNCTION IF EXISTS label_queue(text);   -- the return type gained columns (not_guest, flags); grants are re-added below
 CREATE OR REPLACE FUNCTION label_queue(p_set text)
 RETURNS TABLE (review_id bigint, lang text, body text, phrase_id bigint, start_offset integer, end_offset integer, phrase_text text,
-               dimension text, sentiment text, finished boolean, not_guest boolean)
+               dimension text, sentiment text, finished boolean, not_guest boolean, flags text[])
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
@@ -389,7 +393,7 @@ BEGIN
   RETURN QUERY
     SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), a.phrase_id, a.start_offset, a.end_offset, a.phrase_text, h.dimension, h.sentiment,
            EXISTS (SELECT 1 FROM public.label_submissions s WHERE s.review_id = r.review_id AND s.coder = auth.uid()),
-           coalesce(ng.is_flag, false)
+           coalesce(ng.is_flag, false), coalesce(h.flags, '{}')
     FROM public.reviews r
     JOIN public.agreed_phrases a ON a.review_id = r.review_id
     LEFT JOIN public.human_labels h ON h.phrase_id = a.phrase_id AND h.coder = auth.uid()
@@ -398,11 +402,12 @@ BEGIN
     ORDER BY md5(r.review_id::text), a.start_offset;
 END $$;
 
-CREATE OR REPLACE FUNCTION save_label(p_phrase bigint, p_dimension text, p_sentiment text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DROP FUNCTION IF EXISTS save_label(bigint, text, text);
+CREATE OR REPLACE FUNCTION save_label(p_phrase bigint, p_dimension text, p_sentiment text, p_flags text[] DEFAULT '{}') RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF NOT public.can_edit_label(p_phrase) THEN RAISE EXCEPTION 'this phrase cannot be labelled now'; END IF;
-  INSERT INTO public.human_labels (phrase_id, coder, dimension, sentiment) VALUES (p_phrase, auth.uid(), p_dimension, p_sentiment)
-    ON CONFLICT (phrase_id, coder) DO UPDATE SET dimension = EXCLUDED.dimension, sentiment = EXCLUDED.sentiment, saved_at = now();
+  INSERT INTO public.human_labels (phrase_id, coder, dimension, sentiment, flags) VALUES (p_phrase, auth.uid(), p_dimension, p_sentiment, coalesce(p_flags, '{}'))
+    ON CONFLICT (phrase_id, coder) DO UPDATE SET dimension = EXCLUDED.dimension, sentiment = EXCLUDED.sentiment, flags = EXCLUDED.flags, saved_at = now();
 END $$;
 
 -- Finish labelling a set: every phrase of every review must have a label; then the reviews are locked for this coder.
@@ -557,7 +562,7 @@ GRANT SELECT ON human_splits, label_access, human_labels, label_submissions, gol
 GRANT EXECUTE ON FUNCTION app_role(), can_edit_split(bigint), coder_queue(text), save_splits(bigint, jsonb), finish_set(text), set_set_open(text, boolean),
                           unlock_set(uuid, text), review_meta(), save_adjudication(bigint, uuid, uuid, jsonb, text, boolean), accept_identical(text, uuid, uuid), set_label_open(text, boolean), unlock_labels(uuid, text),
                           save_label_adjudication(bigint, uuid, uuid, text, text, text, boolean), accept_identical_labels(text, uuid, uuid),
-                          can_edit_label(bigint), label_queue(text), save_label(bigint, text, text), finish_labels(text) TO authenticated;
+                          can_edit_label(bigint), label_queue(text), save_label(bigint, text, text, text[]), finish_labels(text) TO authenticated;
 
 -- Refresh planner statistics: the sample columns were filled after the last automatic ANALYZE, and stale stats made the app queries scan the whole table.
 
@@ -854,11 +859,11 @@ BEGIN
     SELECT r.review_id, r.language, coalesce(r.coding_text, r.text),
            CASE WHEN EXISTS (SELECT 1 FROM public.eligibility_decisions d WHERE d.review_id = r.review_id AND NOT d.eligible) THEN 'coders' ELSE 'llm_e3_check' END,
            coalesce((SELECT jsonb_agg(jsonb_build_object('coder', d.coder, 'eligible', d.eligible, 'reason', d.reason) ORDER BY d.coder) FROM public.eligibility_decisions d WHERE d.review_id = r.review_id), '[]')
-    FROM public.reviews r
+    FROM (SELECT d.review_id FROM public.eligibility_decisions d WHERE NOT d.eligible
+          UNION SELECT f.review_id FROM public.llm_review_flags f WHERE f.not_guest) c   -- start from the small tables: scanning all reviews timed out
+    JOIN public.reviews r ON r.review_id = c.review_id
     WHERE NOT r.is_training   -- training is practice: it must never change the corpus
       AND NOT EXISTS (SELECT 1 FROM public.eligibility_gold g WHERE g.review_id = r.review_id)
-      AND (EXISTS (SELECT 1 FROM public.eligibility_decisions d WHERE d.review_id = r.review_id AND NOT d.eligible)
-           OR EXISTS (SELECT 1 FROM public.llm_review_flags f WHERE f.review_id = r.review_id AND f.not_guest))
     ORDER BY r.review_id;
 END $$;
 
@@ -878,18 +883,22 @@ CREATE TABLE IF NOT EXISTS training_labels (
   PRIMARY KEY (review_id, coder, start_offset)
 );
 ALTER TABLE training_labels ENABLE ROW LEVEL SECURITY;
+ALTER TABLE training_labels ADD COLUMN IF NOT EXISTS flags text[] NOT NULL DEFAULT '{}';
+ALTER TABLE training_labels DROP CONSTRAINT IF EXISTS training_labels_flags_check;
+ALTER TABLE training_labels ADD CONSTRAINT training_labels_flags_check CHECK (flags <@ ARRAY['wrong_split','cannot_split','sarcasm','mixed_language','name_sign_off','day_visitor']::text[]);
 DROP POLICY IF EXISTS training_labels_select ON training_labels;
 CREATE POLICY training_labels_select ON training_labels FOR SELECT TO authenticated USING (coder = auth.uid() OR public.app_role() = 'lead');
 
 -- The signed-in coder's own training reviews that they have fully split (and not excluded), with their phrases and any practice label.
+DROP FUNCTION IF EXISTS training_label_queue();
 CREATE OR REPLACE FUNCTION training_label_queue()
-RETURNS TABLE (review_id bigint, lang text, body text, start_offset integer, end_offset integer, phrase_text text, dimension text, sentiment text)
+RETURNS TABLE (review_id bigint, lang text, body text, start_offset integer, end_offset integer, phrase_text text, dimension text, sentiment text, flags text[])
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
   IF NOT EXISTS (SELECT 1 FROM public.set_access a WHERE a.set_name = 'training' AND a.is_open) THEN RAISE EXCEPTION 'set training is not open'; END IF;
   RETURN QUERY
-    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), h.start_offset, h.end_offset, h.span_text, l.dimension, l.sentiment
+    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), h.start_offset, h.end_offset, h.span_text, l.dimension, l.sentiment, coalesce(l.flags, '{}')
     FROM public.reviews r
     JOIN public.human_splits h ON h.review_id = r.review_id AND h.coder = auth.uid()
     LEFT JOIN public.training_labels l ON l.review_id = r.review_id AND l.coder = auth.uid() AND l.start_offset = h.start_offset AND l.end_offset = h.end_offset
@@ -897,7 +906,8 @@ BEGIN
     ORDER BY md5(r.review_id::text), h.start_offset;
 END $$;
 
-CREATE OR REPLACE FUNCTION save_training_label(p_review bigint, p_start integer, p_end integer, p_dimension text, p_sentiment text) RETURNS void
+DROP FUNCTION IF EXISTS save_training_label(bigint, integer, integer, text, text);
+CREATE OR REPLACE FUNCTION save_training_label(p_review bigint, p_start integer, p_end integer, p_dimension text, p_sentiment text, p_flags text[] DEFAULT '{}') RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'coder' THEN RAISE EXCEPTION 'coders only'; END IF;
@@ -906,18 +916,19 @@ BEGIN
                   WHERE r.review_id = p_review AND r.is_training AND h.start_offset = p_start AND h.end_offset = p_end) THEN
     RAISE EXCEPTION 'this phrase cannot be labelled';
   END IF;
-  INSERT INTO public.training_labels (review_id, coder, start_offset, end_offset, dimension, sentiment) VALUES (p_review, auth.uid(), p_start, p_end, p_dimension, p_sentiment)
-    ON CONFLICT (review_id, coder, start_offset) DO UPDATE SET end_offset = EXCLUDED.end_offset, dimension = EXCLUDED.dimension, sentiment = EXCLUDED.sentiment, saved_at = now();
+  INSERT INTO public.training_labels (review_id, coder, start_offset, end_offset, dimension, sentiment, flags) VALUES (p_review, auth.uid(), p_start, p_end, p_dimension, p_sentiment, coalesce(p_flags, '{}'))
+    ON CONFLICT (review_id, coder, start_offset) DO UPDATE SET end_offset = EXCLUDED.end_offset, dimension = EXCLUDED.dimension, sentiment = EXCLUDED.sentiment, flags = EXCLUDED.flags, saved_at = now();
 END $$;
 
 -- Lead: everything one coder did in training (phrases with their practice labels), to discuss live.
+DROP FUNCTION IF EXISTS training_overview(uuid);
 CREATE OR REPLACE FUNCTION training_overview(p_coder uuid)
-RETURNS TABLE (review_id bigint, lang text, body text, start_offset integer, end_offset integer, phrase_text text, dimension text, sentiment text)
+RETURNS TABLE (review_id bigint, lang text, body text, start_offset integer, end_offset integer, phrase_text text, dimension text, sentiment text, flags text[])
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
   IF public.app_role() <> 'lead' THEN RAISE EXCEPTION 'lead only'; END IF;
   RETURN QUERY
-    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), h.start_offset, h.end_offset, h.span_text, l.dimension, l.sentiment
+    SELECT r.review_id, r.language, coalesce(r.coding_text, r.text), h.start_offset, h.end_offset, h.span_text, l.dimension, l.sentiment, coalesce(l.flags, '{}')
     FROM public.reviews r
     JOIN public.human_splits h ON h.review_id = r.review_id AND h.coder = p_coder
     LEFT JOIN public.training_labels l ON l.review_id = r.review_id AND l.coder = p_coder AND l.start_offset = h.start_offset AND l.end_offset = h.end_offset
@@ -940,4 +951,4 @@ END $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT SELECT ON training_labels TO authenticated;
-GRANT EXECUTE ON FUNCTION training_label_queue(), save_training_label(bigint, integer, integer, text, text), training_overview(uuid), reset_training(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION training_label_queue(), save_training_label(bigint, integer, integer, text, text, text[]), training_overview(uuid), reset_training(uuid) TO authenticated;

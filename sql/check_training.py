@@ -40,6 +40,11 @@ try:
     conn.execute("SELECT save_training_label(%s, %s, %s, 'TAN', 'negative')", (r1, S, E_))
     conn.execute("SELECT save_training_label(%s, %s, %s, 'REL', 'negative')", (r1, S, E_))   # change it again: one row
     assert conn.execute("SELECT dimension, sentiment FROM training_label_queue()").fetchone() == ("REL", "negative")
+    print("bad flag:", fails(conn, "SELECT save_training_label(%s, %s, %s, 'REL', 'negative', ARRAY['unclear_referent'])", (r1, S, E_)))
+    conn.execute("SELECT save_training_label(%s, %s, %s, 'NON', 'neutral', ARRAY['name_sign_off'])", (r1, S, E_))
+    assert conn.execute("SELECT flags FROM training_label_queue()").fetchone()[0] == ['name_sign_off']
+    conn.execute("SELECT save_training_label(%s, %s, %s, 'REL', 'negative')", (r1, S, E_))   # no flags given: empty
+    assert conn.execute("SELECT flags FROM training_label_queue()").fetchone()[0] == []
     as_user(conn, b)
     assert conn.execute("SELECT count(*) FROM training_labels").fetchone()[0] == 0   # other coder sees nothing
     print("other coder cannot read it: ok;", "coder cannot reset:", fails(conn, "SELECT reset_training(%s)", (a,)))

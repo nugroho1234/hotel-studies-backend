@@ -230,7 +230,8 @@ ALTER TABLE reviews ADD CONSTRAINT reviews_role_excl_chk CHECK (
 ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS label text;          -- one of the 11 labels
 ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS phrase_text text;    -- the phrase as the model copied it from the review
 ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS aligned boolean;     -- false if phrase_text could not be found in the review (no span)
-ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS flag text;
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS flag text;     -- prompts p0.1-p0.3: split, referent, sarcasm or mixed_language
+ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS flags text[];  -- prompt p0.4+: codebook v0.2 flags, possibly empty
 ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS run_type text;       -- split_label | label_only
 ALTER TABLE llm_phrase_codes ADD COLUMN IF NOT EXISTS agreed_phrase_id bigint;   -- label_only on agreed phrases: the human-agreed phrase labelled
 CREATE TABLE IF NOT EXISTS llm_runs (

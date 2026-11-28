@@ -10,9 +10,9 @@ def test_align_finds_phrases_in_order_and_flags_missing():
     assert align(review, ["no such text"]) == [None]
 
 
-ITEM_JSON = '{"text": "x", "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flag": null}'
+ITEM_JSON = '{"text": "x", "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flags": []}'
 GOOD = '{"phrases": [' + ITEM_JSON + '], "not_guest": false}'
-GOOD_L = '{"labels": [{"n": 1, "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flag": null}], "not_guest": true}'
+GOOD_L = '{"labels": [{"n": 1, "rewrite": "x", "target": "t", "label": "TAN", "sentiment": "positive", "flags": []}], "not_guest": true}'
 
 
 def test_parse_rejects_bad_label_and_accepts_wrapped_json():
@@ -36,3 +36,12 @@ def test_parse_not_guest_required_bool():
 
 def test_cost():
     assert cost_usd(1_000_000, 1_000_000, {"input": 0.3, "output": 2.5}) == pytest.approx(2.8)
+
+
+def test_flags_codebook_v02():
+    ok = GOOD_L.replace('"flags": []', '"flags": ["name_sign_off", "day_visitor"]')
+    assert parse("label_only", ok)[0][0]["flags"] == ["name_sign_off", "day_visitor"]
+    assert parse("label_only", GOOD_L.replace(', "flags": []', ""))[0][0]["flags"] == []   # omitted = none
+    for bad in ('["referent"]', '["unclear_referent"]', '"sarcasm"'):   # unclear referent is removed in v0.3
+        with pytest.raises(ValueError):
+            parse("label_only", GOOD_L.replace("[]", bad, 1))
