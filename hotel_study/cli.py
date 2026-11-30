@@ -321,3 +321,63 @@ def price_coverage_cmd(month: Annotated[str, typer.Option(help="YYYY-MM; default
     start = date.fromisoformat(month + "-01") if month else today.replace(day=1)
     for k, v in coverage_report(connect(), start, today).items():
         typer.echo(f"{k}: {v}")
+
+
+@app.command("ahp-invite")
+def ahp_invite_cmd(count: Annotated[int, typer.Option(help="How many expert links to create")] = 1,
+                   test: Annotated[bool, typer.Option("--test", help="Test invitations (negative serials); the link is printed")] = False) -> None:
+    """Create expert questionnaire links. Real links go to output/ahp_links.csv only."""
+    from hotel_study.ahp_admin import invite
+    from hotel_study.db import connect
+
+    typer.echo(invite(connect(), count, test))
+
+
+@app.command("ahp-reissue")
+def ahp_reissue_cmd(serial: int) -> None:
+    """New link for one expert (the old one stops working; answers and layout are kept)."""
+    from hotel_study.ahp_admin import reissue
+    from hotel_study.db import connect
+
+    try:
+        typer.echo(reissue(connect(), serial))
+    except RuntimeError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
+
+
+@app.command("ahp-open")
+def ahp_open_cmd() -> None:
+    """Open the questionnaire (closes automatically after ahp.closes_on)."""
+    from hotel_study.ahp_admin import set_open
+    from hotel_study.db import connect
+
+    typer.echo(set_open(connect(), True))
+
+
+@app.command("ahp-close")
+def ahp_close_cmd() -> None:
+    """Close the questionnaire now: experts can still open their link but cannot save."""
+    from hotel_study.ahp_admin import set_open
+    from hotel_study.db import connect
+
+    typer.echo(set_open(connect(), False))
+
+
+@app.command("ahp-progress")
+def ahp_progress_cmd() -> None:
+    """One line per expert (serial only): consent, profile, answers, finished blocks as class:CR[>revised CR]."""
+    from hotel_study.ahp_admin import progress
+    from hotel_study.db import connect
+
+    for r in progress(connect()):
+        typer.echo(" ".join(f"{k}={v}" for k, v in r.items()))
+
+
+@app.command("ahp-export")
+def ahp_export_cmd() -> None:
+    """Write output/ahp_answers.csv and output/ahp_weights.csv (keyed by serial; test invitations left out)."""
+    from hotel_study.ahp_admin import export
+    from hotel_study.db import connect
+
+    typer.echo(export(connect()))

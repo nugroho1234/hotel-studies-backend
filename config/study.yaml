@@ -39,6 +39,10 @@ prices:
   weekend_checkin_weekdays: [4, 5]   # Mon=0; Friday and Saturday check-in = weekend
   schedule: {start: "2026-12-01", end: "2027-11-01", day_of_month: 1}
 validation: {dev_size: 70, test_size: 130}
+ahp:
+  closes_on: "2027-02-10"   # registered latest closing date of the AHP questionnaire
+  base_url: https://hotel-studies-frontend.vercel.app
+  consent_version: v1
 subrating_labels:   # ratingLabel text per subrating column (locale en and id), matched case-insensitively
   value: [Value, Nilai]
   rooms: [Rooms, Kamar]

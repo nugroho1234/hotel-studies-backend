@@ -952,3 +952,168 @@ END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT SELECT ON training_labels TO authenticated;
 GRANT EXECUTE ON FUNCTION training_label_queue(), save_training_label(bigint, integer, integer, text, text, text[]), training_overview(uuid), reset_training(uuid) TO authenticated;
+
+-- ===== 15. AHP expert questionnaire (design: docs/superpowers/specs/2026-11-30-ahp-questionnaire-design.md) =====
+-- Experts have no account. They reach their questionnaire with a 16-character link code; only its SHA-256 is stored. The tables have RLS on and no grants
+-- and no policies, so the web app reaches them only through the functions below. Names and emails are NOT in the database (owner keeps them in a local file).
+CREATE TABLE IF NOT EXISTS ahp_settings (
+  id integer PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  is_open boolean NOT NULL DEFAULT true,
+  closes_on date
+);
+INSERT INTO ahp_settings (id) VALUES (1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS ahp_invitations (
+  invitation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  serial integer NOT NULL UNIQUE,
+  token_hash text NOT NULL UNIQUE,
+  layout jsonb NOT NULL,
+  revoked boolean NOT NULL DEFAULT false,
+  is_test boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ahp_profile (
+  invitation_id uuid PRIMARY KEY REFERENCES ahp_invitations(invitation_id) ON DELETE CASCADE,
+  consent_at timestamptz NOT NULL,
+  consent_version text NOT NULL,
+  language text NOT NULL CHECK (language IN ('id', 'en')),
+  role text CHECK (role IN ('manager', 'academic')),
+  years_experience integer CHECK (years_experience BETWEEN 0 AND 70),
+  own_class integer CHECK (own_class IN (3, 4, 5)),   -- class of the hotel the expert works in or knows best; NULL = none
+  profile_saved boolean NOT NULL DEFAULT false,
+  fam_3 integer CHECK (fam_3 BETWEEN 1 AND 5),
+  fam_4 integer CHECK (fam_4 BETWEEN 1 AND 5),
+  fam_5 integer CHECK (fam_5 BETWEEN 1 AND 5),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS ahp_answers (
+  invitation_id uuid NOT NULL REFERENCES ahp_invitations(invitation_id) ON DELETE CASCADE,
+  star_class integer NOT NULL CHECK (star_class IN (3, 4, 5)),
+  pair_i text NOT NULL,
+  pair_j text NOT NULL,
+  favours text NOT NULL CHECK (favours IN ('i', 'j', 'equal')),   -- i = the first dimension of the pair (TAN, REL, RES, ASR, EMP order) is more important
+  intensity integer NOT NULL CHECK (intensity BETWEEN 1 AND 9),   -- Saaty 1-9
+  round integer NOT NULL DEFAULT 1 CHECK (round IN (1, 2)),       -- 2 = the revision after a consistency ratio above 0.10; the latest round of a pair is the answer
+  saved_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (invitation_id, star_class, pair_i, pair_j, round),
+  CHECK (pair_i || '-' || pair_j IN ('TAN-REL', 'TAN-RES', 'TAN-ASR', 'TAN-EMP', 'REL-RES', 'REL-ASR', 'REL-EMP', 'RES-ASR', 'RES-EMP', 'ASR-EMP')),
+  CHECK ((favours = 'equal') = (intensity = 1))
+);
+CREATE TABLE IF NOT EXISTS ahp_class_status (
+  invitation_id uuid NOT NULL REFERENCES ahp_invitations(invitation_id) ON DELETE CASCADE,
+  star_class integer NOT NULL CHECK (star_class IN (3, 4, 5)),
+  cr_first real NOT NULL,   -- computed by the app when the block is finished; the analysis recomputes it from the answers
+  revised boolean NOT NULL DEFAULT false,
+  cr_final real,
+  completed_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (invitation_id, star_class)
+);
+ALTER TABLE ahp_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ahp_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ahp_profile ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ahp_answers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE ahp_class_status ENABLE ROW LEVEL SECURITY;
+
+-- Internal helpers (not granted to the app roles).
+CREATE OR REPLACE FUNCTION ahp_inv(p_token text) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  SELECT invitation_id INTO v FROM public.ahp_invitations
+    WHERE token_hash = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex') AND NOT revoked;
+  IF v IS NULL THEN RAISE EXCEPTION 'invalid link'; END IF;
+  RETURN v;
+END $$;
+CREATE OR REPLACE FUNCTION ahp_is_open() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT is_open AND (closes_on IS NULL OR current_date <= closes_on) FROM public.ahp_settings WHERE id = 1
+$$;
+CREATE OR REPLACE FUNCTION ahp_writable(p_token text) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  v := public.ahp_inv(p_token);
+  IF NOT public.ahp_is_open() THEN RAISE EXCEPTION 'the questionnaire is closed'; END IF;
+  RETURN v;
+END $$;
+
+-- Everything the page needs for one expert. Returns no names (there are none) and nothing about other experts.
+CREATE OR REPLACE FUNCTION ahp_state(v uuid) RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
+  SELECT jsonb_build_object(
+    'open', public.ahp_is_open(),
+    'layout', (SELECT layout FROM public.ahp_invitations WHERE invitation_id = v),
+    'profile', (SELECT to_jsonb(p) - 'invitation_id' FROM public.ahp_profile p WHERE p.invitation_id = v),
+    'answers', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', a.star_class, 'pair_i', a.pair_i, 'pair_j', a.pair_j,
+                'favours', a.favours, 'intensity', a.intensity, 'round', a.round)) FROM public.ahp_answers a WHERE a.invitation_id = v), '[]'::jsonb),
+    'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised))
+                FROM public.ahp_class_status s WHERE s.invitation_id = v), '[]'::jsonb))
+$$;
+CREATE OR REPLACE FUNCTION ahp_open(p_token text) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
+  SELECT public.ahp_state(public.ahp_inv(p_token))
+$$;
+
+DROP FUNCTION IF EXISTS ahp_consent(text, text, text);   -- the return type changed from void to jsonb
+CREATE OR REPLACE FUNCTION ahp_consent(p_token text, p_version text, p_lang text) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  v := public.ahp_writable(p_token);
+  INSERT INTO public.ahp_profile (invitation_id, consent_at, consent_version, language) VALUES (v, now(), p_version, p_lang) ON CONFLICT DO NOTHING;
+  RETURN public.ahp_state(v);
+END $$;
+
+CREATE OR REPLACE FUNCTION ahp_set_language(p_token text, p_lang text) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  v := public.ahp_writable(p_token);
+  UPDATE public.ahp_profile SET language = p_lang, updated_at = now() WHERE invitation_id = v;
+END $$;
+
+DROP FUNCTION IF EXISTS ahp_save_profile(text, text, integer, integer, integer, integer, integer);
+CREATE OR REPLACE FUNCTION ahp_save_profile(p_token text, p_role text, p_years integer, p_own_class integer, p_fam3 integer, p_fam4 integer, p_fam5 integer)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  v := public.ahp_writable(p_token);
+  IF p_role IS NULL OR p_years IS NULL OR p_fam3 IS NULL OR p_fam4 IS NULL OR p_fam5 IS NULL THEN RAISE EXCEPTION 'complete every profile question'; END IF;
+  UPDATE public.ahp_profile SET role = p_role, years_experience = p_years, own_class = p_own_class, fam_3 = p_fam3, fam_4 = p_fam4, fam_5 = p_fam5,
+    profile_saved = true, updated_at = now() WHERE invitation_id = v;
+  IF NOT FOUND THEN RAISE EXCEPTION 'consent first'; END IF;
+  RETURN public.ahp_state(v);
+END $$;
+
+-- Round 1 is allowed until the block is finished; round 2 only for the one revision of a block whose consistency ratio was above 0.10.
+CREATE OR REPLACE FUNCTION ahp_save_answer(p_token text, p_class integer, p_i text, p_j text, p_favours text, p_intensity integer, p_round integer)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid; s public.ahp_class_status%ROWTYPE;
+BEGIN
+  v := public.ahp_writable(p_token);
+  IF NOT EXISTS (SELECT 1 FROM public.ahp_profile WHERE invitation_id = v AND profile_saved) THEN RAISE EXCEPTION 'consent and profile first'; END IF;
+  SELECT * INTO s FROM public.ahp_class_status WHERE invitation_id = v AND star_class = p_class;
+  IF NOT ((p_round = 1 AND s.invitation_id IS NULL) OR (p_round = 2 AND s.invitation_id IS NOT NULL AND s.cr_first > 0.10 AND NOT s.revised)) THEN
+    RAISE EXCEPTION 'this block is locked';
+  END IF;
+  INSERT INTO public.ahp_answers (invitation_id, star_class, pair_i, pair_j, favours, intensity, round) VALUES (v, p_class, p_i, p_j, p_favours, p_intensity, p_round)
+    ON CONFLICT (invitation_id, star_class, pair_i, pair_j, round) DO UPDATE SET favours = EXCLUDED.favours, intensity = EXCLUDED.intensity, saved_at = now();
+END $$;
+
+-- The app sends the consistency ratio it computed; the analysis recomputes it from the answers. Returns the new state plus whether a revision is due.
+CREATE OR REPLACE FUNCTION ahp_finish_class(p_token text, p_class integer, p_cr real) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid; s public.ahp_class_status%ROWTYPE; n integer;
+BEGIN
+  v := public.ahp_writable(p_token);
+  IF p_cr IS NULL OR p_cr < -1 OR p_cr > 100 THEN RAISE EXCEPTION 'bad consistency ratio'; END IF;
+  SELECT * INTO s FROM public.ahp_class_status WHERE invitation_id = v AND star_class = p_class;
+  IF s.invitation_id IS NULL THEN
+    SELECT count(DISTINCT (pair_i, pair_j)) INTO n FROM public.ahp_answers WHERE invitation_id = v AND star_class = p_class AND round = 1;
+    IF n <> 10 THEN RAISE EXCEPTION 'answer all 10 comparisons first'; END IF;
+    INSERT INTO public.ahp_class_status (invitation_id, star_class, cr_first) VALUES (v, p_class, p_cr);
+    RETURN public.ahp_state(v) || jsonb_build_object('due_revision', p_cr > 0.10);
+  ELSIF s.cr_first > 0.10 AND NOT s.revised THEN
+    SELECT count(DISTINCT (pair_i, pair_j)) INTO n FROM public.ahp_answers WHERE invitation_id = v AND star_class = p_class AND round = 2;
+    IF n <> 10 THEN RAISE EXCEPTION 'review all 10 comparisons first'; END IF;
+    UPDATE public.ahp_class_status SET revised = true, cr_final = p_cr WHERE invitation_id = v AND star_class = p_class;
+    RETURN public.ahp_state(v) || jsonb_build_object('due_revision', false);
+  END IF;
+  RAISE EXCEPTION 'this block is already finished';
+END $$;
+
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION ahp_open(text), ahp_consent(text, text, text), ahp_set_language(text, text),
+  ahp_save_profile(text, text, integer, integer, integer, integer, integer), ahp_save_answer(text, integer, text, text, text, integer, integer),
+  ahp_finish_class(text, integer, real) TO anon, authenticated;
