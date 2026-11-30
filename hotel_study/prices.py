@@ -50,9 +50,11 @@ def flatten_calendar(item: dict, hotel_id: int, run_id: str, collected_at: datet
 
 
 def due_today(cfg: dict, today: date, ran_this_month: bool) -> bool:
+    """Any day from day_of_month on, in the months from the start month to the end month, once per month (a late start loses only the days already past)."""
     s = cfg["prices"]["schedule"]
-    return (date.fromisoformat(str(s["start"])) <= today <= date.fromisoformat(str(s["end"]))
-            and today.day == s["day_of_month"] and not ran_this_month)
+    first, last = date.fromisoformat(str(s["start"])), date.fromisoformat(str(s["end"]))
+    return ((first.year, first.month) <= (today.year, today.month) <= (last.year, last.month)
+            and today.day >= s["day_of_month"] and not ran_this_month)
 
 
 def check_price_spend(conn, cfg: dict, n_hotels: int) -> None:
@@ -107,7 +109,7 @@ def collect_prices(limit: int | None = None, destination: str | None = None, tes
         if scheduled:
             require_flag(cfg, "allow_price_collection")
             if not due_today(cfg, now.date(), _ran_this_month(conn, now.date())):
-                return f"not due today ({now.date()}): runs go on day {cfg['prices']['schedule']['day_of_month']} of each month, once"
+                return f"not due today ({now.date()}): one scheduled run per month, from day {cfg['prices']['schedule']['day_of_month']}, between the schedule start and end months"
         elif catch_up:
             require_flag(cfg, "allow_price_collection")
             if not _ran_this_month(conn, now.date()):

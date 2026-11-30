@@ -8,7 +8,7 @@ from hotel_study.google import SpendLimitReached
 from hotel_study.prices import check_price_spend, due_today, flatten_calendar
 
 CFG = {"prices": {"max_spend_usd": 10, "currency": "USD", "weekend_checkin_weekdays": [4, 5], "est_cost_per_hotel_usd": 0.02,
-                  "schedule": {"start": "2026-12-01", "end": "2027-12-01", "day_of_month": 1}}}
+                  "schedule": {"start": "2026-12-01", "end": "2027-11-01", "day_of_month": 1}}}
 T0 = datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc)
 
 
@@ -40,8 +40,9 @@ def test_no_calendar_gives_no_rows():
     assert flatten_calendar({"currency": "USD"}, 7, "r", T0, CFG) == ([], 0)
 
 
-@pytest.mark.parametrize("day,ran,want", [("2026-12-01", False, True), ("2027-12-01", False, True), ("2026-12-02", False, False),
-                                          ("2028-01-01", False, False), ("2026-11-01", False, False), ("2026-12-01", True, False)])
+@pytest.mark.parametrize("day,ran,want", [("2026-12-01", False, True), ("2026-12-17", False, True), ("2027-11-01", False, True), ("2027-11-30", False, True),
+                                          ("2027-12-01", False, False), ("2026-11-30", False, False), ("2028-01-01", False, False), ("2026-12-01", True, False),
+                                          ("2026-12-20", True, False)])
 def test_due_today(day, ran, want):
     assert due_today(CFG, date.fromisoformat(day), ran) is want
 
