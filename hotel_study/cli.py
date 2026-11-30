@@ -282,3 +282,42 @@ def osf_hotel_export_cmd() -> None:
     from hotel_study.osf_export import export
 
     typer.echo(export())
+
+
+@app.command("collect-prices")
+def collect_prices_cmd(test: Annotated[bool, typer.Option("--test", help="At most 5 hotels, no flag needed")] = False,
+                       scheduled: Annotated[bool, typer.Option("--scheduled", help="All sample hotels; needs allow_price_collection and the scheduled day")] = False,
+                       catch_up: Annotated[bool, typer.Option("--catch-up", help="Re-run only hotels with fillable gaps this month (after the scheduled run)")] = False,
+                       limit: Limit = None, destination: Destination = None) -> None:
+    """Collect the Google Hotels price calendar (Paper 2). Use exactly one of --test, --scheduled or --catch-up."""
+    from hotel_study.prices import collect_prices
+
+    try:
+        typer.echo(collect_prices(limit, destination, test, scheduled, catch_up))
+    except (RuntimeError, ValueError) as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1)
+
+
+@app.command("price-report")
+def price_report_cmd(run_id: str) -> None:
+    """Summarise the rows stored for one price run (calendar span, gaps, decimals, cost)."""
+    from hotel_study.db import connect
+    from hotel_study.prices import price_test_report
+
+    for k, v in price_test_report(connect(), run_id).items():
+        typer.echo(f"{k}: {v}")
+
+
+@app.command("price-coverage")
+def price_coverage_cmd(month: Annotated[str, typer.Option(help="YYYY-MM; default this month")] = "") -> None:
+    """Which sample hotels lack a price on some day of the month (test runs do not count)."""
+    from datetime import date
+
+    from hotel_study.db import connect
+    from hotel_study.prices import coverage_report
+
+    today = date.today()
+    start = date.fromisoformat(month + "-01") if month else today.replace(day=1)
+    for k, v in coverage_report(connect(), start, today).items():
+        typer.echo(f"{k}: {v}")

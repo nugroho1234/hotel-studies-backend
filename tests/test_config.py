@@ -37,7 +37,8 @@ def test_require_flag_ok_when_true():
     require_flag({"allow_price_collection": True}, "allow_price_collection")
 
 
-def test_default_config_has_all_flags_false():
+def test_default_config_flags():
     cfg = load_config()
-    for k in ("allow_extended_collection", "allow_price_collection", "run_rating_feasibility"):
+    for k in ("allow_extended_collection", "run_rating_feasibility"):
         assert cfg[k] is False
+    assert cfg["allow_price_collection"] is True  # owner switched it on 2026-11-30 for the monthly price runs
