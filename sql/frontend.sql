@@ -1090,7 +1090,6 @@ BEGIN
   IF NOT ((p_round = 1 AND s.invitation_id IS NULL) OR (p_round = 2 AND s.invitation_id IS NOT NULL AND s.cr_first > 0.10 AND NOT s.revised)) THEN
     RAISE EXCEPTION 'this block is locked';
   END IF;
-  IF p_round = 2 AND NOT ((p_i || '-' || p_j) = ANY (coalesce(s.flagged, '{}'))) THEN RAISE EXCEPTION 'only the flagged answers can be reviewed'; END IF;
   INSERT INTO public.ahp_answers (invitation_id, star_class, pair_i, pair_j, favours, intensity, round) VALUES (v, p_class, p_i, p_j, p_favours, p_intensity, p_round)
     ON CONFLICT (invitation_id, star_class, pair_i, pair_j, round) DO UPDATE SET favours = EXCLUDED.favours, intensity = EXCLUDED.intensity, saved_at = now();
 END $$;

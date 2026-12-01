@@ -63,7 +63,8 @@ try:
     st = conn.execute("SELECT ahp_open(%s)", (tok,)).fetchone()[0]
     assert [x for x in st["status"] if x["star_class"] == 3][0]["flagged"] == ["TAN-REL", "TAN-RES"]
     print("round 1 after finishing:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'i', 5, 1)", (tok,)))
-    print("review of an answer that was not flagged:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'ASR', 'i', 5, 2)", (tok,)))
+    conn.execute("SELECT ahp_save_answer(%s, 3, 'TAN', 'ASR', 'i', 5, 2)", (tok,))   # any answer of the block may be changed in the review, flagged or not
+    print("review of an answer that was not flagged: accepted")
     conn.execute("SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'j', 2, 2)", (tok,))
     print("revise with one of two flagged answers:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.05)", (tok,)))
     conn.execute("SELECT ahp_save_answer(%s, 3, 'TAN', 'RES', 'j', 2, 2)", (tok,))
@@ -74,7 +75,7 @@ try:
     assert conn.execute("SELECT ahp_finish_class(%s, 4, 0.04)", (tok,)).fetchone()[0]["due_revision"] is False
     print("revision not due:", fails(conn, "SELECT ahp_save_answer(%s, 4, 'TAN', 'REL', 'i', 5, 2)", (tok,)))
     st = conn.execute("SELECT ahp_open(%s)", (tok,)).fetchone()[0]
-    assert len(st["answers"]) == 22 and {s["star_class"]: s["revised"] for s in st["status"]} == {3: True, 4: False}
+    assert len(st["answers"]) == 23 and {s["star_class"]: s["revised"] for s in st["status"]} == {3: True, 4: False}
 
     conn.execute("RESET role")
     conn.execute("UPDATE ahp_settings SET is_open = false")
