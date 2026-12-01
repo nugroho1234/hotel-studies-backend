@@ -1014,6 +1014,20 @@ ALTER TABLE ahp_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ahp_profile ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ahp_answers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ahp_class_status ENABLE ROW LEVEL SECURITY;
+-- Every time the app showed the "this reverses the order" note: once per triad of dimensions and star class. The answer that triggered it is kept as it was
+-- when the note appeared; answer_changed follows the latest saved value of that pair (true = the expert changed it afterwards).
+CREATE TABLE IF NOT EXISTS ahp_direction_notes (
+  invitation_id uuid NOT NULL REFERENCES ahp_invitations(invitation_id) ON DELETE CASCADE,
+  star_class integer NOT NULL CHECK (star_class IN (3, 4, 5)),
+  triad text NOT NULL,              -- the three dimensions in layout order, e.g. 'TAN-REL-RES'
+  answer_pair text NOT NULL,        -- the pair whose answer showed the note, e.g. 'TAN-RES'
+  favours text NOT NULL CHECK (favours IN ('i', 'j', 'equal')),
+  intensity integer NOT NULL CHECK (intensity BETWEEN 1 AND 9),
+  shown_at timestamptz NOT NULL DEFAULT now(),
+  answer_changed boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (invitation_id, star_class, triad)
+);
+ALTER TABLE ahp_direction_notes ENABLE ROW LEVEL SECURITY;
 
 -- Internal helpers (not granted to the app roles).
 CREATE OR REPLACE FUNCTION ahp_inv(p_token text) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
@@ -1092,6 +1106,20 @@ BEGIN
   END IF;
   INSERT INTO public.ahp_answers (invitation_id, star_class, pair_i, pair_j, favours, intensity, round) VALUES (v, p_class, p_i, p_j, p_favours, p_intensity, p_round)
     ON CONFLICT (invitation_id, star_class, pair_i, pair_j, round) DO UPDATE SET favours = EXCLUDED.favours, intensity = EXCLUDED.intensity, saved_at = now();
+  UPDATE public.ahp_direction_notes SET answer_changed = (favours, intensity) IS DISTINCT FROM (p_favours, p_intensity)
+    WHERE invitation_id = v AND star_class = p_class AND answer_pair = p_i || '-' || p_j;
+END $$;
+
+-- The app calls this when it shows the direction note. A second call for the same triad and class changes nothing.
+CREATE OR REPLACE FUNCTION ahp_log_direction_note(p_token text, p_class integer, p_triad text, p_pair text, p_favours text, p_intensity integer)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid;
+BEGIN
+  v := public.ahp_writable(p_token);
+  IF p_pair NOT IN ('TAN-REL', 'TAN-RES', 'TAN-ASR', 'TAN-EMP', 'REL-RES', 'REL-ASR', 'REL-EMP', 'RES-ASR', 'RES-EMP', 'ASR-EMP') THEN RAISE EXCEPTION 'bad pair'; END IF;
+  IF p_triad NOT IN ('TAN-REL-RES', 'TAN-REL-ASR', 'TAN-REL-EMP', 'TAN-RES-ASR', 'TAN-RES-EMP', 'TAN-ASR-EMP', 'REL-RES-ASR', 'REL-RES-EMP', 'REL-ASR-EMP', 'RES-ASR-EMP') THEN RAISE EXCEPTION 'bad triad'; END IF;
+  INSERT INTO public.ahp_direction_notes (invitation_id, star_class, triad, answer_pair, favours, intensity) VALUES (v, p_class, p_triad, p_pair, p_favours, p_intensity)
+    ON CONFLICT DO NOTHING;
 END $$;
 
 -- The app sends the consistency ratio it computed; the analysis recomputes it from the answers. Returns the new state plus whether a revision is due.
@@ -1142,5 +1170,5 @@ END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION ahp_open(text), ahp_consent(text, text, text), ahp_set_language(text, text),
   ahp_save_profile(text, text, integer, integer, integer, integer, integer), ahp_save_answer(text, integer, text, text, text, integer, integer),
-  ahp_finish_class(text, integer, real, text[]) TO anon, authenticated;
+  ahp_finish_class(text, integer, real, text[]), ahp_log_direction_note(text, integer, text, text, text, integer) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION ahp_lead_overview() TO authenticated;

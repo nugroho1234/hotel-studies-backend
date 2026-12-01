@@ -71,6 +71,22 @@ try:
     assert conn.execute("SELECT ahp_finish_class(%s, 3, 0.06)", (tok,)).fetchone()[0]["due_revision"] is False
     print("third finish:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.06)", (tok,)))
     print("round 2 after revision:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'i', 5, 2)", (tok,)))
+    # direction note log: once per triad and class; answer_changed follows the later answers
+    print("bad triad:", fails(conn, "SELECT ahp_log_direction_note(%s, 4, 'REL-TAN-RES', 'TAN-RES', 'i', 3)", (tok,)))
+    for _ in range(2):
+        conn.execute("SELECT ahp_log_direction_note(%s, 4, 'TAN-REL-RES', 'TAN-RES', 'j', 3)", (tok,))
+    conn.execute("RESET role")
+    assert conn.execute("SELECT count(*), bool_or(answer_changed) FROM ahp_direction_notes").fetchone() == (1, False)
+    as_anon(conn)
+    conn.execute("SELECT ahp_save_answer(%s, 4, 'TAN', 'RES', 'j', 3, 1)", (tok,))   # same value
+    conn.execute("RESET role")
+    assert conn.execute("SELECT answer_changed FROM ahp_direction_notes").fetchone()[0] is False
+    as_anon(conn)
+    conn.execute("SELECT ahp_save_answer(%s, 4, 'TAN', 'RES', 'i', 5, 1)", (tok,))   # changed
+    conn.execute("RESET role")
+    assert conn.execute("SELECT answer_changed FROM ahp_direction_notes").fetchone()[0] is True
+    as_anon(conn)
+    print("direction note log: ok")
     answer(conn, tok, 4, 1)
     assert conn.execute("SELECT ahp_finish_class(%s, 4, 0.04)", (tok,)).fetchone()[0]["due_revision"] is False
     print("revision not due:", fails(conn, "SELECT ahp_save_answer(%s, 4, 'TAN', 'REL', 'i', 5, 2)", (tok,)))
