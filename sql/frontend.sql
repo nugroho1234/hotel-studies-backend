@@ -1113,7 +1113,24 @@ BEGIN
   RAISE EXCEPTION 'this block is already finished';
 END $$;
 
+-- Lead only: every expert's current answers (latest round of each pair) and block status, for the matrices, weights and consistency ratios on the lead page. No names: serial only.
+CREATE OR REPLACE FUNCTION ahp_lead_overview() RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF public.app_role() IS DISTINCT FROM 'lead' THEN RAISE EXCEPTION 'only the lead researcher can see the AHP answers'; END IF;
+  RETURN coalesce((
+    SELECT jsonb_agg(jsonb_build_object(
+      'serial', i.serial, 'is_test', i.is_test, 'role', p.role, 'years', p.years_experience, 'own_class', p.own_class,
+      'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised, 'cr_final', s.cr_final) ORDER BY s.star_class)
+                          FROM public.ahp_class_status s WHERE s.invitation_id = i.invitation_id), '[]'::jsonb),
+      'answers', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', a.star_class, 'pair_i', a.pair_i, 'pair_j', a.pair_j, 'favours', a.favours, 'intensity', a.intensity, 'round', a.round))
+                           FROM (SELECT DISTINCT ON (star_class, pair_i, pair_j) * FROM public.ahp_answers WHERE invitation_id = i.invitation_id
+                                 ORDER BY star_class, pair_i, pair_j, round DESC) a), '[]'::jsonb)
+    ) ORDER BY i.serial)
+    FROM public.ahp_invitations i LEFT JOIN public.ahp_profile p USING (invitation_id)), '[]'::jsonb);
+END $$;
+
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION ahp_open(text), ahp_consent(text, text, text), ahp_set_language(text, text),
   ahp_save_profile(text, text, integer, integer, integer, integer, integer), ahp_save_answer(text, integer, text, text, text, integer, integer),
   ahp_finish_class(text, integer, real) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION ahp_lead_overview() TO authenticated;
