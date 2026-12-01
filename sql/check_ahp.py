@@ -57,10 +57,16 @@ try:
     answer(conn, tok, 3, 1, n=9)
     print("finish with 9 answers:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.05)", (tok,)))
     answer(conn, tok, 3, 1)
-    assert conn.execute("SELECT ahp_finish_class(%s, 3, 0.25)", (tok,)).fetchone()[0]["due_revision"] is True
+    print("inconsistent block without flagged answers:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.25)", (tok,)))
+    print("bad flagged pair:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.25, ARRAY['REL-TAN'])", (tok,)))
+    assert conn.execute("SELECT ahp_finish_class(%s, 3, 0.25, ARRAY['TAN-REL', 'TAN-RES'])", (tok,)).fetchone()[0]["due_revision"] is True
+    st = conn.execute("SELECT ahp_open(%s)", (tok,)).fetchone()[0]
+    assert [x for x in st["status"] if x["star_class"] == 3][0]["flagged"] == ["TAN-REL", "TAN-RES"]
     print("round 1 after finishing:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'i', 5, 1)", (tok,)))
-    print("revise with 5 answers:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.05)", (tok,)))
-    answer(conn, tok, 3, 2, fav="j", inten=2)
+    print("review of an answer that was not flagged:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'ASR', 'i', 5, 2)", (tok,)))
+    conn.execute("SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'j', 2, 2)", (tok,))
+    print("revise with one of two flagged answers:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.05)", (tok,)))
+    conn.execute("SELECT ahp_save_answer(%s, 3, 'TAN', 'RES', 'j', 2, 2)", (tok,))
     assert conn.execute("SELECT ahp_finish_class(%s, 3, 0.06)", (tok,)).fetchone()[0]["due_revision"] is False
     print("third finish:", fails(conn, "SELECT ahp_finish_class(%s, 3, 0.06)", (tok,)))
     print("round 2 after revision:", fails(conn, "SELECT ahp_save_answer(%s, 3, 'TAN', 'REL', 'i', 5, 2)", (tok,)))
@@ -68,7 +74,7 @@ try:
     assert conn.execute("SELECT ahp_finish_class(%s, 4, 0.04)", (tok,)).fetchone()[0]["due_revision"] is False
     print("revision not due:", fails(conn, "SELECT ahp_save_answer(%s, 4, 'TAN', 'REL', 'i', 5, 2)", (tok,)))
     st = conn.execute("SELECT ahp_open(%s)", (tok,)).fetchone()[0]
-    assert len(st["answers"]) == 30 and {s["star_class"]: s["revised"] for s in st["status"]} == {3: True, 4: False}
+    assert len(st["answers"]) == 22 and {s["star_class"]: s["revised"] for s in st["status"]} == {3: True, 4: False}
 
     conn.execute("RESET role")
     conn.execute("UPDATE ahp_settings SET is_open = false")

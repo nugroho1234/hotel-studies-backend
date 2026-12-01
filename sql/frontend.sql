@@ -1005,8 +1005,10 @@ CREATE TABLE IF NOT EXISTS ahp_class_status (
   revised boolean NOT NULL DEFAULT false,
   cr_final real,
   completed_at timestamptz NOT NULL DEFAULT now(),
+  flagged text[],   -- the answers (pairs such as 'TAN-REL') the expert is asked to review when the first consistency ratio is above 0.10; set by the app
   PRIMARY KEY (invitation_id, star_class)
 );
+ALTER TABLE ahp_class_status ADD COLUMN IF NOT EXISTS flagged text[];
 ALTER TABLE ahp_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ahp_invitations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE ahp_profile ENABLE ROW LEVEL SECURITY;
@@ -1041,7 +1043,7 @@ CREATE OR REPLACE FUNCTION ahp_state(v uuid) RETURNS jsonb LANGUAGE sql STABLE S
     'profile', (SELECT to_jsonb(p) - 'invitation_id' FROM public.ahp_profile p WHERE p.invitation_id = v),
     'answers', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', a.star_class, 'pair_i', a.pair_i, 'pair_j', a.pair_j,
                 'favours', a.favours, 'intensity', a.intensity, 'round', a.round)) FROM public.ahp_answers a WHERE a.invitation_id = v), '[]'::jsonb),
-    'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised))
+    'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised, 'flagged', s.flagged))
                 FROM public.ahp_class_status s WHERE s.invitation_id = v), '[]'::jsonb))
 $$;
 CREATE OR REPLACE FUNCTION ahp_open(p_token text) RETURNS jsonb LANGUAGE sql SECURITY DEFINER SET search_path = '' AS $$
@@ -1088,13 +1090,15 @@ BEGIN
   IF NOT ((p_round = 1 AND s.invitation_id IS NULL) OR (p_round = 2 AND s.invitation_id IS NOT NULL AND s.cr_first > 0.10 AND NOT s.revised)) THEN
     RAISE EXCEPTION 'this block is locked';
   END IF;
+  IF p_round = 2 AND NOT ((p_i || '-' || p_j) = ANY (coalesce(s.flagged, '{}'))) THEN RAISE EXCEPTION 'only the flagged answers can be reviewed'; END IF;
   INSERT INTO public.ahp_answers (invitation_id, star_class, pair_i, pair_j, favours, intensity, round) VALUES (v, p_class, p_i, p_j, p_favours, p_intensity, p_round)
     ON CONFLICT (invitation_id, star_class, pair_i, pair_j, round) DO UPDATE SET favours = EXCLUDED.favours, intensity = EXCLUDED.intensity, saved_at = now();
 END $$;
 
 -- The app sends the consistency ratio it computed; the analysis recomputes it from the answers. Returns the new state plus whether a revision is due.
-CREATE OR REPLACE FUNCTION ahp_finish_class(p_token text, p_class integer, p_cr real) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
-DECLARE v uuid; s public.ahp_class_status%ROWTYPE; n integer;
+DROP FUNCTION IF EXISTS ahp_finish_class(text, integer, real);
+CREATE OR REPLACE FUNCTION ahp_finish_class(p_token text, p_class integer, p_cr real, p_flagged text[] DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE v uuid; s public.ahp_class_status%ROWTYPE; n integer; pr text;
 BEGIN
   v := public.ahp_writable(p_token);
   IF p_cr IS NULL OR p_cr < -1 OR p_cr > 100 THEN RAISE EXCEPTION 'bad consistency ratio'; END IF;
@@ -1102,11 +1106,18 @@ BEGIN
   IF s.invitation_id IS NULL THEN
     SELECT count(DISTINCT (pair_i, pair_j)) INTO n FROM public.ahp_answers WHERE invitation_id = v AND star_class = p_class AND round = 1;
     IF n <> 10 THEN RAISE EXCEPTION 'answer all 10 comparisons first'; END IF;
-    INSERT INTO public.ahp_class_status (invitation_id, star_class, cr_first) VALUES (v, p_class, p_cr);
+    IF p_cr > 0.10 THEN
+      IF p_flagged IS NULL OR cardinality(p_flagged) NOT BETWEEN 1 AND 10 THEN RAISE EXCEPTION 'flag the answers to review'; END IF;
+      FOREACH pr IN ARRAY p_flagged LOOP
+        IF pr NOT IN ('TAN-REL', 'TAN-RES', 'TAN-ASR', 'TAN-EMP', 'REL-RES', 'REL-ASR', 'REL-EMP', 'RES-ASR', 'RES-EMP', 'ASR-EMP') THEN RAISE EXCEPTION 'bad flagged pair'; END IF;
+      END LOOP;
+    END IF;
+    INSERT INTO public.ahp_class_status (invitation_id, star_class, cr_first, flagged) VALUES (v, p_class, p_cr, CASE WHEN p_cr > 0.10 THEN p_flagged END);
     RETURN public.ahp_state(v) || jsonb_build_object('due_revision', p_cr > 0.10);
   ELSIF s.cr_first > 0.10 AND NOT s.revised THEN
-    SELECT count(DISTINCT (pair_i, pair_j)) INTO n FROM public.ahp_answers WHERE invitation_id = v AND star_class = p_class AND round = 2;
-    IF n <> 10 THEN RAISE EXCEPTION 'review all 10 comparisons first'; END IF;
+    SELECT count(DISTINCT (pair_i || '-' || pair_j)) INTO n FROM public.ahp_answers
+      WHERE invitation_id = v AND star_class = p_class AND round = 2 AND (pair_i || '-' || pair_j) = ANY (s.flagged);
+    IF n <> cardinality(s.flagged) THEN RAISE EXCEPTION 'review all the flagged comparisons first'; END IF;
     UPDATE public.ahp_class_status SET revised = true, cr_final = p_cr WHERE invitation_id = v AND star_class = p_class;
     RETURN public.ahp_state(v) || jsonb_build_object('due_revision', false);
   END IF;
@@ -1120,7 +1131,7 @@ BEGIN
   RETURN coalesce((
     SELECT jsonb_agg(jsonb_build_object(
       'serial', i.serial, 'is_test', i.is_test, 'role', p.role, 'years', p.years_experience, 'own_class', p.own_class,
-      'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised, 'cr_final', s.cr_final) ORDER BY s.star_class)
+      'status', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', s.star_class, 'cr_first', s.cr_first, 'revised', s.revised, 'cr_final', s.cr_final, 'flagged', s.flagged) ORDER BY s.star_class)
                           FROM public.ahp_class_status s WHERE s.invitation_id = i.invitation_id), '[]'::jsonb),
       'answers', coalesce((SELECT jsonb_agg(jsonb_build_object('star_class', a.star_class, 'pair_i', a.pair_i, 'pair_j', a.pair_j, 'favours', a.favours, 'intensity', a.intensity, 'round', a.round))
                            FROM (SELECT DISTINCT ON (star_class, pair_i, pair_j) * FROM public.ahp_answers WHERE invitation_id = i.invitation_id
@@ -1132,5 +1143,5 @@ END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION ahp_open(text), ahp_consent(text, text, text), ahp_set_language(text, text),
   ahp_save_profile(text, text, integer, integer, integer, integer, integer), ahp_save_answer(text, integer, text, text, text, integer, integer),
-  ahp_finish_class(text, integer, real) TO anon, authenticated;
+  ahp_finish_class(text, integer, real, text[]) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION ahp_lead_overview() TO authenticated;
